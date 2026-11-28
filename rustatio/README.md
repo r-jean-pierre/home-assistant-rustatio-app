@@ -2,7 +2,7 @@
 
 Run [Rustatio](https://github.com/takitsu21/rustatio) as a Home Assistant App.
 
-**App 1.0.3 · upstream Rustatio 2.14.1**. For Home Assistant dashboards and
+**App 1.0.4 · upstream Rustatio 2.15.0**. For Home Assistant dashboards and
 aggregate sensors, pair it with the [Rustatio Home Assistant integration](https://github.com/r-jean-pierre/home-assistant-rustatio).
 
 This App wraps the upstream Rustatio container without modifying Rustatio itself.
@@ -92,13 +92,12 @@ Home Assistant `/share` mount is read-only.
 
 ## Upstream version
 
-App version `1.0.3` is built on the upstream Rustatio container:
+App version `1.0.4` is built on the upstream Rustatio container:
 
 ```text
-ghcr.io/takitsu21/rustatio:2.14.1
+ghcr.io/takitsu21/rustatio:2.15.0
 ```
 
-Pinning the upstream release makes App builds reproducible instead of silently
-changing when the upstream `latest` tag moves.
+The App builds from this specific upstream release tag.
 
 See `DOCS.md` for installation, configuration and troubleshooting.

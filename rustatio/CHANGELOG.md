@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.4
+
+- Update Rustatio from `2.14.1` to `2.15.0`, including upstream torrent client
+  and dependency updates.
+- Decode App metadata as data in CI, pin direct action references to commit
+  SHAs, use Git to detect changed files and remove inherited secrets from the
+  reusable build call.
+- Validate that the selected watch folder resolves below the read-only share.
+- Bound Supervisor discovery requests and keep its token out of the service
+  process environments and curl arguments.
+- Stop waiting when Rustatio exits during startup, save resume state once per
+  normal shutdown and keep it when Rustatio rejects the restart request.
+- Request a graceful Nginx stop and include its process in the health check.
+
 ## 1.0.3
 
 - Update the pinned upstream Rustatio image from `2.13.0` to `2.14.1`.

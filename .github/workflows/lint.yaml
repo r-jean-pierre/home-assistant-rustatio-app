@@ -14,6 +14,21 @@ permissions:
   contents: read
 
 jobs:
+  wrapper:
+    name: Test selective resume
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check and test the wrapper
+        run: |
+          bash -n rustatio/ha-entrypoint.sh
+          bash -n tests/selective-resume.sh
+          shellcheck rustatio/ha-entrypoint.sh
+          bash tests/selective-resume.sh
+
   find:
     name: Find apps
     runs-on: ubuntu-latest

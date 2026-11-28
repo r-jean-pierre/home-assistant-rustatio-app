@@ -137,24 +137,28 @@ WAIT_INTERRUPTED=0
 RUSTATIO_CURL_TIMEOUT=(--connect-timeout 2 --max-time 5)
 
 wait_for_rustatio() {
-    local attempt
+    local attempts=0 delay=1
 
-    for attempt in $(seq 1 60); do
-        if [ "${SHUTDOWN_REQUESTED}" -ne 0 ] || ! kill -0 "${RUSTATIO_PID}" 2>/dev/null; then
-            return 1
-        fi
+    while [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && kill -0 "${RUSTATIO_PID}" 2>/dev/null; do
         if curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" "${RUSTATIO_API}/api/instances/summary" >/dev/null 2>&1; then
             return 0
         fi
-        sleep 1
+        attempts=$((attempts + 1))
+        if [ "${attempts}" -eq 60 ]; then
+            delay=5
+            echo "[HA wrapper] WARNING: Rustatio API is still unavailable; retrying every ${delay}s."
+        fi
+        [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || break
+        sleep "${delay}"
     done
 
-    echo "[HA wrapper] WARNING: Rustatio API did not become ready."
     return 1
 }
 
+# Called by shutdown_handler when Bash dispatches TERM or INT.
+# shellcheck disable=SC2329
 save_running_instances() {
-    local response tmp_file
+    local response tmp_file pending_file="${1:-/dev/null}"
 
     tmp_file="${RESUME_FILE}.tmp"
 
@@ -163,14 +167,16 @@ save_running_instances() {
         return 0
     fi
 
-    if ! jq -e '.success == true and (.data | type == "array")' <<<"${response}" >/dev/null; then
-        echo "[HA wrapper] WARNING: invalid Rustatio summary response; resume state was not updated."
-        return 0
-    fi
-
-    if ! jq '[.data[] | select(.state == "running" or .state == "starting") | .id]' \
-        <<<"${response}" >"${tmp_file}"; then
-        echo "[HA wrapper] WARNING: could not build resume state."
+    if ! jq -se --slurpfile pending "${pending_file}" '
+        select(length == 1) | .[0]
+        | select(.success == true and (.data | type == "array"))
+        | [.data[] | select(.state == "running" or .state == "starting") | .id]
+        | if ($pending | length) == 0 then .
+          elif ($pending | length) == 1 and ($pending[0] | type == "array")
+          then (. + $pending[0]) | unique
+          else error("invalid pending resume file") end
+    ' <<<"${response}" >"${tmp_file}"; then
+        echo "[HA wrapper] WARNING: could not build resume state; previous file was kept."
         rm -f "${tmp_file}"
         return 0
     fi
@@ -180,7 +186,7 @@ save_running_instances() {
         rm -f "${tmp_file}"
         return 0
     fi
-    echo "[HA wrapper] Saved $(jq 'length' "${RESUME_FILE}") active instance(s) for restart."
+    echo "[HA wrapper] Saved $(jq 'length' "${RESUME_FILE}") instance(s) for restart."
 }
 
 restore_running_instances() {
@@ -217,6 +223,8 @@ restore_running_instances() {
     fi
 }
 
+# Registered as the TERM and INT trap below.
+# shellcheck disable=SC2329
 shutdown_handler() {
     WAIT_INTERRUPTED=1
     [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0
@@ -226,7 +234,12 @@ shutdown_handler() {
     if [ -n "${RUSTATIO_PID}" ] && kill -0 "${RUSTATIO_PID}" 2>/dev/null; then
         # Preserve the pending resume file if startup was interrupted.
         if [ "${RUSTATIO_READY}" -eq 1 ]; then
-            save_running_instances || true
+            # A file left after restore contains IDs still awaiting acknowledgement.
+            if [ -f "${RESUME_FILE}" ]; then
+                save_running_instances "${RESUME_FILE}" || true
+            else
+                save_running_instances || true
+            fi
         fi
         echo "[HA wrapper] Forwarding SIGTERM to Rustatio (PID ${RUSTATIO_PID})."
         kill -TERM "${RUSTATIO_PID}" 2>/dev/null || true

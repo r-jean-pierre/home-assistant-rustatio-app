@@ -108,7 +108,8 @@ manual browser checks separately. A mock does not prove end-to-end behavior.
 GitHub Actions runs the Home Assistant App linter. For monitored source
 changes, the Builder workflow builds `amd64` and `aarch64` images on pull
 requests without publishing them. Documentation-only changes may skip image
-builds. CI builds do not replace functional Home Assistant testing.
+builds. Each image build runs `nginx -t` against the packaged Ingress
+configuration. Use the browser checks above to verify routing and live updates.
 
 ## License
 

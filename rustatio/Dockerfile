@@ -13,7 +13,8 @@ RUN apt-get update \
 COPY ingress-nginx.conf /etc/nginx/nginx.conf
 COPY ha-entrypoint.sh /ha-entrypoint.sh
 
-RUN chmod +x /ha-entrypoint.sh \
+RUN nginx -t \
+    && chmod +x /ha-entrypoint.sh \
     && printf '%s\n' "${BUILD_VERSION}" > /ha-app-version \
     && printf '%s\n' "ghcr.io/takitsu21/rustatio:2.15.0" > /ha-upstream-image
 

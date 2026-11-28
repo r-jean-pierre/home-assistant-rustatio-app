@@ -76,8 +76,10 @@ Inside the App, the selected directory is always exposed to Rustatio as:
 /torrents
 ```
 
-Both `torrents` and `/torrents` are accepted. Empty paths, `/`, `.` and `..`
-path traversal segments are rejected.
+Both `torrents` and `/torrents` are accepted. Leading and trailing slashes are
+ignored. Empty or whitespace-only paths, control characters, and `.` and `..`
+path segments are rejected. Symbolic links in the selected path must resolve
+to a subdirectory of `/share`.
 
 ## Read-only storage
 
@@ -105,7 +107,7 @@ Assistant's dynamic Ingress prefix.
 Only the Home Assistant Ingress gateway is allowed to connect to the Nginx
 Ingress listener.
 
-Rustatio 2.14.1 uses a shared `/api/stream` SSE connection per browser tab.
+Rustatio 2.15.0 uses a shared `/api/stream` SSE connection per browser tab.
 For this upgrade, check live updates and logs through Ingress. Direct API/SSE
 checks from a terminal do not validate the authenticated Ingress path.
 
@@ -124,6 +126,11 @@ http://HOME_ASSISTANT_IP:8080
 
 Direct access bypasses Home Assistant Ingress authentication. Use Rustatio's own
 authentication if you expose this port on a network you do not fully trust.
+
+When Rustatio's `AUTH_TOKEN` is set, the wrapper's unauthenticated readiness,
+save and restore requests cannot access the API. Selective restart is then
+unavailable, even when the public `/health` endpoint reports that the server
+is running.
 
 Do not expose the direct Rustatio port to the public Internet.
 
@@ -147,8 +154,8 @@ the existing record is reused instead of creating duplicates.
 Discovery depends on Supervisor access and the App's effective permissions.
 A `403` during registration means discovery failed; it does **not** by itself
 mean the Rustatio server or Ingress is unavailable. An isolated local test App
-without the `discovery` declaration produced this warning; discovery in the
-published App has not yet been revalidated for version 1.0.3.
+without the `discovery` declaration can produce this warning. Verify discovery
+separately on an installation with the permission enabled.
 
 ## Security model
 
@@ -208,6 +215,8 @@ The wrapper uses a 2-second connection timeout and a 5-second total timeout
 on its readiness, save and restore API requests, so an unresponsive request
 does not hang indefinitely. If save fails, the previous resume state is not
 replaced; if restore fails, the resume file is kept for a later attempt.
+The API must acknowledge the restart request before the wrapper removes the
+resume file. Rustatio starts the requested instances in the background.
 
 Previous validation: selective restart was tested in Docker and the maintainer
 also confirmed Ingress, torrent persistence and selective restart after the
@@ -293,4 +302,4 @@ https://github.com/takitsu21/rustatio
 This App is an independent Home Assistant wrapper maintained by
 `r-jean-pierre`.
 
-App `1.0.3` pins Rustatio `2.14.1`.
+App `1.0.4` uses Rustatio `2.15.0`.

@@ -1,8 +1,5 @@
 name: Builder
 
-env:
-  MONITORED_FILES: "config.json config.yaml config.yml Dockerfile rootfs ha-entrypoint.sh ingress-nginx.conf apparmor.txt"
-
 on:
   pull_request:
     branches:
@@ -23,36 +20,47 @@ jobs:
       changed_apps: ${{ steps.filter.outputs.changed_apps }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Get changed files
-        id: changed_files
-        uses: tj-actions/changed-files@v47
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Find app directories
         id: apps
-        uses: home-assistant/actions/helpers/find-addons@master
+        uses: home-assistant/actions/helpers/find-addons@9e9565e68f5a70d874202871f4c4064d23814235 # master snapshot
 
       - name: Filter changed apps
         id: filter
         env:
           APPS: ${{ steps.apps.outputs.addons }}
-          CHANGED_FILES: ${{ steps.changed_files.outputs.all_changed_files }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          changed_apps=()
-
-          if [[ "${CHANGED_FILES}" =~ \.github/workflows/(builder|build-app)\.yaml ]]; then
-            changed_apps=(${APPS})
+          changed_files="${RUNNER_TEMP}/rustatio-changed-files"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git diff --name-only --no-renames -z "$BASE_SHA...$HEAD_SHA" -- > "$changed_files"
+          elif git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git diff --name-only --no-renames -z "$BASE_SHA" "$HEAD_SHA" -- > "$changed_files"
           else
-            for app in ${APPS}; do
-              for file in ${MONITORED_FILES}; do
-                if [[ "${CHANGED_FILES}" =~ ${app}/${file} ]]; then
-                  changed_apps+=("${app}")
-                  break
-                fi
-              done
-            done
+            # A new or rewritten branch can have no available before commit.
+            git ls-tree -rz --name-only "$HEAD_SHA" > "$changed_files"
           fi
+
+          read -r -a apps <<< "$APPS"
+          changed_apps=()
+          for app in "${apps[@]}"; do
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                .github/workflows/builder.yaml|.github/workflows/build-app.yaml|\
+                "$app"/config.json|"$app"/config.yaml|"$app"/config.yml|\
+                "$app"/Dockerfile|"$app"/ha-entrypoint.sh|"$app"/ingress-nginx.conf|\
+                "$app"/apparmor.txt|"$app"/rootfs|"$app"/rootfs/*)
+                  changed_apps+=("$app")
+                  break
+                  ;;
+              esac
+            done < "$changed_files"
+          done
 
           if [[ ${#changed_apps[@]} -gt 0 ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -77,4 +85,3 @@ jobs:
     with:
       app: ${{ matrix.app }}
       publish: ${{ github.event_name == 'push' }}
-    secrets: inherit

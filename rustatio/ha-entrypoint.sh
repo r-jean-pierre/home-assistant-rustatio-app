@@ -6,14 +6,24 @@ UPSTREAM_IMAGE="$(cat /ha-upstream-image 2>/dev/null || printf 'unknown')"
 
 WATCH_OPTION="/torrents"
 if [ -f /data/options.json ]; then
-    WATCH_OPTION="$(jq -r '.watch_folder // "/torrents"' /data/options.json)"
+    if ! WATCH_OPTION="$(jq -ers '
+        select(length == 1 and (.[0] | type == "object"))
+        | .[0].watch_folder
+        | if . == null then "/torrents" else . end
+        | strings
+        | select(test("[[:cntrl:]]") | not)
+    ' /data/options.json)"; then
+        echo "[HA wrapper] ERROR: invalid options.json or watch_folder (expected a string without control characters)." >&2
+        exit 1
+    fi
 fi
 
-WATCH_RELATIVE="${WATCH_OPTION#/}"
-WATCH_RELATIVE="${WATCH_RELATIVE%/}"
+shopt -s extglob
+WATCH_RELATIVE="${WATCH_OPTION##+(/)}"
+WATCH_RELATIVE="${WATCH_RELATIVE%%+(/)}"
 
-if [ -z "${WATCH_RELATIVE}" ]; then
-    echo "[HA wrapper] ERROR: watch_folder cannot be empty or '/'."
+if [[ -z "${WATCH_RELATIVE//[[:space:]]/}" ]]; then
+    echo "[HA wrapper] ERROR: watch_folder must name a subdirectory of /share." >&2
     exit 1
 fi
 
@@ -24,7 +34,11 @@ case "/${WATCH_RELATIVE}/" in
         ;;
 esac
 
-WATCH_SOURCE="/ha_share/${WATCH_RELATIVE}"
+if ! IFS= read -r -d '' WATCH_SOURCE < <(realpath -mz -- "/ha_share/${WATCH_RELATIVE}") ||
+    [[ "${WATCH_SOURCE}" != /ha_share/* || "${WATCH_SOURCE}" == *[[:cntrl:]]* ]]; then
+    echo "[HA wrapper] ERROR: watch_folder must resolve to a subdirectory of /share without control characters." >&2
+    exit 1
+fi
 
 rm -rf /torrents
 ln -s "${WATCH_SOURCE}" /torrents
@@ -46,41 +60,45 @@ if [ ! -d "${WATCH_SOURCE}" ]; then
     echo "[HA wrapper] WARNING: selected watch folder does not currently exist: ${WATCH_SOURCE}"
 fi
 
+supervisor_curl() {
+    curl -fsS --connect-timeout 3 --max-time 10 --header @- "$@"
+}
+
 register_discovery() {
-    if [ -z "${SUPERVISOR_TOKEN:-}" ]; then
+    local supervisor_token="${SUPERVISOR_TOKEN:-}"
+    unset SUPERVISOR_TOKEN
+    if [ -z "${supervisor_token}" ]; then
         echo "[HA wrapper] WARNING: SUPERVISOR_TOKEN is unavailable; skipping Home Assistant discovery."
         return 0
     fi
 
-    local auth_header="Authorization: Bearer ${SUPERVISOR_TOKEN}"
+    local auth_header="Authorization: Bearer ${supervisor_token}"
     local addon_info addon_slug discoveries existing_uuid payload response discovery_uuid
 
-    if ! addon_info="$(curl -fsS -H "${auth_header}" http://supervisor/addons/self/info)"; then
+    if ! addon_info="$(supervisor_curl http://supervisor/addons/self/info <<<"${auth_header}")"; then
         echo "[HA wrapper] WARNING: could not read app identity; skipping Home Assistant discovery."
         return 0
     fi
 
-    addon_slug="$(jq -r '.data.slug // .slug // empty' <<<"${addon_info}")"
-    if [ -z "${addon_slug}" ]; then
+    [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0
+    if ! addon_slug="$(jq -er '(.data.slug // .slug) | strings | select(length > 0)' <<<"${addon_info}")"; then
         echo "[HA wrapper] WARNING: Supervisor did not return the app slug; skipping discovery."
         return 0
     fi
 
-    if discoveries="$(curl -fsS -H "${auth_header}" http://supervisor/discovery 2>/dev/null)"; then
+    if discoveries="$(supervisor_curl http://supervisor/discovery 2>/dev/null <<<"${auth_header}")" &&
         existing_uuid="$(
             jq -r --arg addon "${addon_slug}" '
-                (.data.discovery // .discovery // [])
-                | .[]?
-                | select((.app // .addon) == $addon and .service == "rustatio")
-                | .uuid
-            ' <<<"${discoveries}" | head -n 1
-        )"
-        if [ -n "${existing_uuid}" ]; then
-            echo "[HA wrapper] Home Assistant discovery already registered (${existing_uuid})."
-            return 0
-        fi
+                first((.data.discovery // .discovery // [])[]?
+                    | select((.app // .addon) == $addon and .service == "rustatio")
+                    | .uuid | strings | select(length > 0)) // empty
+            ' <<<"${discoveries}"
+        )" && [ -n "${existing_uuid}" ]; then
+        echo "[HA wrapper] Home Assistant discovery already registered (${existing_uuid})."
+        return 0
     fi
 
+    [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0
     payload="$(
         jq -nc \
             --arg host "$(hostname)" \
@@ -88,18 +106,20 @@ register_discovery() {
     )"
 
     if ! response="$(
-        curl -fsS \
-            -H "${auth_header}" \
+        supervisor_curl \
             -H "Content-Type: application/json" \
             -X POST \
             -d "${payload}" \
-            http://supervisor/discovery
+            http://supervisor/discovery <<<"${auth_header}"
     )"; then
         echo "[HA wrapper] WARNING: failed to register Home Assistant discovery."
         return 0
     fi
 
-    discovery_uuid="$(jq -r '.data.uuid // .uuid // empty' <<<"${response}")"
+    if ! discovery_uuid="$(jq -r '.data.uuid // .uuid // empty' <<<"${response}")"; then
+        echo "[HA wrapper] WARNING: invalid Supervisor discovery response."
+        return 0
+    fi
     if [ -n "${discovery_uuid}" ]; then
         echo "[HA wrapper] Registered Home Assistant discovery (${discovery_uuid})."
     else
@@ -110,6 +130,9 @@ register_discovery() {
 RUSTATIO_API="http://127.0.0.1:${PORT:-8080}"
 RESUME_FILE="/data/rustatio-resume.json"
 RUSTATIO_PID=""
+RUSTATIO_READY=0
+SHUTDOWN_REQUESTED=0
+WAIT_INTERRUPTED=0
 
 RUSTATIO_CURL_TIMEOUT=(--connect-timeout 2 --max-time 5)
 
@@ -117,6 +140,9 @@ wait_for_rustatio() {
     local attempt
 
     for attempt in $(seq 1 60); do
+        if [ "${SHUTDOWN_REQUESTED}" -ne 0 ] || ! kill -0 "${RUSTATIO_PID}" 2>/dev/null; then
+            return 1
+        fi
         if curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" "${RUSTATIO_API}/api/instances/summary" >/dev/null 2>&1; then
             return 0
         fi
@@ -149,12 +175,16 @@ save_running_instances() {
         return 0
     fi
 
-    mv "${tmp_file}" "${RESUME_FILE}"
+    if ! mv "${tmp_file}" "${RESUME_FILE}"; then
+        echo "[HA wrapper] WARNING: could not update the resume file."
+        rm -f "${tmp_file}"
+        return 0
+    fi
     echo "[HA wrapper] Saved $(jq 'length' "${RESUME_FILE}") active instance(s) for restart."
 }
 
 restore_running_instances() {
-    local payload count
+    local payload count response
 
     [ -f "${RESUME_FILE}" ] || return 0
 
@@ -172,36 +202,50 @@ restore_running_instances() {
 
     payload="$(jq -c '{ids: .}' "${RESUME_FILE}")"
 
-    if curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" \
+    if response="$(curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" \
         -H "Content-Type: application/json" \
         -X POST \
         -d "${payload}" \
-        "${RUSTATIO_API}/api/grid/start" >/dev/null; then
-        echo "[HA wrapper] Restored ${count} previously active instance(s)."
-        rm -f "${RESUME_FILE}"
+        "${RUSTATIO_API}/api/grid/start")" &&
+        jq -se 'length == 1 and (.[0].success == true)' <<<"${response}" >/dev/null 2>&1; then
+        echo "[HA wrapper] Restart requested for ${count} previously active instance(s)."
+        if [ "${SHUTDOWN_REQUESTED:-0}" -eq 0 ]; then
+            rm -f "${RESUME_FILE}"
+        fi
     else
         echo "[HA wrapper] WARNING: failed to restore active instances; keeping resume file."
     fi
 }
 
 shutdown_handler() {
+    WAIT_INTERRUPTED=1
+    [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0
+    SHUTDOWN_REQUESTED=1
     echo "[HA wrapper] Shutdown requested."
 
-    save_running_instances
-
     if [ -n "${RUSTATIO_PID}" ] && kill -0 "${RUSTATIO_PID}" 2>/dev/null; then
+        # Preserve the pending resume file if startup was interrupted.
+        if [ "${RUSTATIO_READY}" -eq 1 ]; then
+            save_running_instances || true
+        fi
         echo "[HA wrapper] Forwarding SIGTERM to Rustatio (PID ${RUSTATIO_PID})."
         kill -TERM "${RUSTATIO_PID}" 2>/dev/null || true
     fi
 }
 
+trap shutdown_handler TERM INT
+
+register_discovery
+[ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
+
 echo "[HA wrapper] Checking Nginx Ingress configuration..."
 nginx -t
+[ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
 
 echo "[HA wrapper] Starting Nginx Ingress proxy..."
 nginx
-
-register_discovery
+trap 'nginx -s quit 2>/dev/null || true' EXIT
+[ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
 
 echo "[HA wrapper] Starting upstream Rustatio..."
 
@@ -211,24 +255,23 @@ echo "[HA wrapper] Starting upstream Rustatio..."
 REAL_WATCH_DIR="/torrents"
 export WATCH_DIR="/__ha_readonly_watch_check_skip__"
 
-trap shutdown_handler TERM INT
-
 /app/entrypoint.sh env WATCH_DIR="${REAL_WATCH_DIR}" "$@" &
 RUSTATIO_PID=$!
 
-if wait_for_rustatio; then
+if [ "${SHUTDOWN_REQUESTED}" -ne 0 ]; then
+    kill -TERM "${RUSTATIO_PID}" 2>/dev/null || true
+elif wait_for_rustatio && [ "${SHUTDOWN_REQUESTED}" -eq 0 ]; then
     restore_running_instances
+    RUSTATIO_READY=1
 fi
 
 set +e
-wait "${RUSTATIO_PID}"
-RUSTATIO_EXIT=$?
-
-# A trapped TERM/INT interrupts wait. If Rustatio is still alive, wait again
-# so the wrapper remains PID 1 until the child has actually terminated.
-while kill -0 "${RUSTATIO_PID}" 2>/dev/null; do
+# Retry a wait interrupted by a trapped signal to collect the child's status.
+while :; do
+    WAIT_INTERRUPTED=0
     wait "${RUSTATIO_PID}"
     RUSTATIO_EXIT=$?
+    [ "${WAIT_INTERRUPTED}" -eq 0 ] && break
 done
 set -e
 

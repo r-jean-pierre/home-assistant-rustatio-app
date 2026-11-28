@@ -1,7 +1,7 @@
 ARG BUILD_ARCH
 ARG BUILD_VERSION
 
-FROM ghcr.io/takitsu21/rustatio:2.14.1
+FROM ghcr.io/takitsu21/rustatio:2.15.0
 
 ARG BUILD_ARCH
 ARG BUILD_VERSION
@@ -15,7 +15,7 @@ COPY ha-entrypoint.sh /ha-entrypoint.sh
 
 RUN chmod +x /ha-entrypoint.sh \
     && printf '%s\n' "${BUILD_VERSION}" > /ha-app-version \
-    && printf '%s\n' "ghcr.io/takitsu21/rustatio:2.14.1" > /ha-upstream-image
+    && printf '%s\n' "ghcr.io/takitsu21/rustatio:2.15.0" > /ha-upstream-image
 
 LABEL \
   io.hass.name="Rustatio" \
@@ -26,7 +26,8 @@ LABEL \
   org.opencontainers.image.source="https://github.com/r-jean-pierre/home-assistant-rustatio-app"
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8080/ >/dev/null || exit 1
+  CMD test -s /run/nginx.pid && kill -0 "$(cat /run/nginx.pid)" \
+    && curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1
 
 ENTRYPOINT ["/ha-entrypoint.sh"]
 CMD ["/app/rustatio-server"]

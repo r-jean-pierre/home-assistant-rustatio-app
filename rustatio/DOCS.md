@@ -215,7 +215,10 @@ The wrapper uses a 2-second connection timeout and a 5-second total timeout
 on its readiness, save and restore API requests, so an unresponsive request
 does not hang indefinitely. If save fails, the previous resume state is not
 replaced; if restore fails, the resume file is kept for a later attempt.
-The API must acknowledge the restart request before the wrapper removes the
+After 60 unsuccessful readiness checks, the wrapper waits five seconds between
+requests until the API responds, Rustatio exits or shutdown begins. If the API
+rejects a restart, the next normal shutdown saves the pending IDs together
+with currently active IDs. After acknowledgement, the wrapper removes the
 resume file. Rustatio starts the requested instances in the background.
 
 Previous validation: selective restart was tested in Docker and the maintainer

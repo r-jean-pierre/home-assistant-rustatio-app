@@ -155,6 +155,8 @@ wait_for_rustatio() {
     return 1
 }
 
+# Called by shutdown_handler when Bash dispatches TERM or INT.
+# shellcheck disable=SC2329
 save_running_instances() {
     local response tmp_file pending_file="${1:-/dev/null}"
 
@@ -221,6 +223,8 @@ restore_running_instances() {
     fi
 }
 
+# Registered as the TERM and INT trap below.
+# shellcheck disable=SC2329
 shutdown_handler() {
     WAIT_INTERRUPTED=1
     [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0

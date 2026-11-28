@@ -51,9 +51,10 @@ with the maintainer.
 
 ## Preserve the wrapper's behavior
 
-- Keep the upstream image explicitly pinned in `rustatio/Dockerfile`. When
-  changing it, keep `FROM` and the value written to `/ha-upstream-image`
-  consistent. The App has its own version in `rustatio/config.yaml`.
+- When updating Rustatio, set `UPSTREAM_IMAGE` in `rustatio/Dockerfile` to
+  the upstream tag and its multi-architecture index digest. Check that the
+  index includes `linux/amd64` and `linux/arm64`. The App has its own
+  version in `rustatio/config.yaml`.
 - Keep `/share` mounted read-only at `/ha_share`. The `watch_folder` option
   is relative to `/share`, even with a leading slash; its schema remains
   `watch_folder: str`. Do not use `/ha_share/...` as the option value.

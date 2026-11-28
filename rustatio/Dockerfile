@@ -1,8 +1,8 @@
-ARG BUILD_ARCH
-ARG BUILD_VERSION
+ARG UPSTREAM_IMAGE=ghcr.io/takitsu21/rustatio:2.15.0@sha256:4fe4c0fb01dcece456eba71d8750bcde6218f5836a807799ad9541b3f7288b21
 
-FROM ghcr.io/takitsu21/rustatio:2.15.0
+FROM ${UPSTREAM_IMAGE}
 
+ARG UPSTREAM_IMAGE
 ARG BUILD_ARCH
 ARG BUILD_VERSION
 
@@ -16,7 +16,7 @@ COPY ha-entrypoint.sh /ha-entrypoint.sh
 RUN nginx -t \
     && chmod +x /ha-entrypoint.sh \
     && printf '%s\n' "${BUILD_VERSION}" > /ha-app-version \
-    && printf '%s\n' "ghcr.io/takitsu21/rustatio:2.15.0" > /ha-upstream-image
+    && printf '%s\n' "${UPSTREAM_IMAGE}" > /ha-upstream-image
 
 LABEL \
   io.hass.name="Rustatio" \

@@ -100,15 +100,15 @@ Rustatio application state remains writable and persistent under `/data`.
 
 Ingress is the preferred access method.
 
-The App starts an internal Nginx proxy on port `8099`. It adapts Rustatio's
-root-relative assets, `fetch()` calls and `EventSource` calls to Home
+The App starts an internal Nginx proxy on port `8099`. It preserves Rustatio's relative asset URLs and adapts
+`fetch()` calls and `EventSource` calls to Home
 Assistant's dynamic Ingress prefix.
 
 Only the Home Assistant Ingress gateway is allowed to connect to the Nginx
 Ingress listener.
 
-Rustatio 2.15.0 uses a shared `/api/stream` SSE connection per browser tab.
-For this upgrade, check live updates and logs through Ingress. Direct API/SSE
+Rustatio provides live updates through the `/api/stream` SSE endpoint.
+After an upgrade, check live updates and logs through Ingress. Direct API/SSE
 checks from a terminal do not validate the authenticated Ingress path.
 
 ## Optional direct LAN port
@@ -305,4 +305,4 @@ https://github.com/takitsu21/rustatio
 This App is an independent Home Assistant wrapper maintained by
 `r-jean-pierre`.
 
-App `1.0.4` uses Rustatio `2.15.0`.
+App `1.0.5` uses Rustatio `2.19.1`.

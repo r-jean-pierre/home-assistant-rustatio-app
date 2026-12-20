@@ -2,7 +2,7 @@
 
 Run [Rustatio](https://github.com/takitsu21/rustatio) as a Home Assistant App.
 
-**App 1.0.4 · upstream Rustatio 2.15.0**. For Home Assistant dashboards and
+**App 1.0.5 · upstream Rustatio 2.19.1**. For Home Assistant dashboards and
 aggregate sensors, pair it with the [Rustatio Home Assistant integration](https://github.com/r-jean-pierre/home-assistant-rustatio).
 
 This App wraps the upstream Rustatio container without modifying Rustatio itself.
@@ -63,7 +63,7 @@ overwrite or delete files through this mount.
 
 ## Ingress
 
-The Rustatio frontend expects root-relative assets and `/api/...` calls. Home
+The Rustatio frontend uses relative asset URLs. Home
 Assistant Ingress serves applications below a dynamic path.
 
 A small Nginx compatibility proxy on port `8099` adapts the upstream frontend to
@@ -92,12 +92,12 @@ Home Assistant `/share` mount is read-only.
 
 ## Upstream version
 
-App version `1.0.4` is built on the upstream Rustatio container:
+App version `1.0.5` is built on the upstream Rustatio container:
 
 ```text
-ghcr.io/takitsu21/rustatio:2.15.0
+ghcr.io/takitsu21/rustatio:2.19.1
 ```
 
-The App builds from this specific upstream release tag.
+The App pins this upstream release by its multi-architecture image digest.
 
 See `DOCS.md` for installation, configuration and troubleshooting.

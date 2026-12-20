@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.5
+
+- Update the pinned upstream Rustatio image from `2.15.0` to `2.19.1`,
+  retaining the multi-architecture image digest pin.
+- Include upstream asynchronous watch-folder scanning, automatic torrent
+  client catalog updates, workflow support and related fixes.
+- Fix Home Assistant Ingress asset loading by removing the obsolete
+  `/assets/` rewrite, preserving upstream relative asset URLs.
+- Preserve the existing Home Assistant wrapper, read-only watch-folder
+  configuration and selective restart behavior.
+- Validate isolated Home Assistant installation, startup, graceful shutdown,
+  Ingress navigation, themes, page reload, multiple browser tabs and SSE.
+- Confirm synthetic torrent import, persistent state and selective resume
+  of previously active instances after an App restart.
+- Validate automatic Supervisor discovery and compatibility with the
+  existing companion Rustatio Home Assistant integration.
+- Validate migration from Rustatio `2.15.0` to `2.19.1` using synthetic
+  persisted data, with identical summary and watch-status API responses.
+- Validate amd64 and aarch64 image builds and basic runtime checks.
+- Validation limits: aarch64 runtime was tested under emulation, migration
+  used synthetic data, and API authentication was not tested.
+
 ## 1.0.4
 
 - Update Rustatio from `2.14.1` to `2.15.0`, including upstream torrent client

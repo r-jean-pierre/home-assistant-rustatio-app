@@ -9,6 +9,9 @@ scratch="$(mktemp -d)"
 trap 'rm -rf -- "${scratch}"' EXIT
 RESUME_FILE="${scratch}/resume.json"
 RUSTATIO_PID=123
+NGINX_PID=456
+nginx_alive=1
+nginx_restarts=0
 attempts_file="${scratch}/requests"
 post_file="${scratch}/post.json"
 printf '0\n' > "${attempts_file}"
@@ -19,10 +22,24 @@ alive=1
 
 kill() {
     case "$1" in
-        -0) [[ "${alive}" == 1 ]] ;;
+        -0)
+            if [[ "$2" == "${NGINX_PID}" ]]; then
+                [[ "${nginx_alive}" == 1 ]]
+            else
+                [[ "$2" == "${RUSTATIO_PID}" && "${alive}" == 1 ]]
+            fi
+            ;;
         -TERM) alive=0 ;;
         *) return 1 ;;
     esac
+}
+
+wait() { [[ "$1" == "${NGINX_PID}" ]] && return 17; return 1; }
+
+start_nginx() {
+    nginx_alive=1
+    nginx_restarts=$((nginx_restarts + 1))
+    NGINX_PID=789
 }
 
 sleep() { echo "$1" >> "${scratch}/delays"; }
@@ -56,7 +73,15 @@ restore_running_instances
 RUSTATIO_READY=1
 jq -e '.ids == ["pending","overlap"]' "${post_file}" >/dev/null
 summary='{"success":true,"data":[{"id":"overlap","state":"running"},{"id":"new","state":"starting"},{"id":"idle","state":"stopped"}]}'
+nginx_alive=0
+recover_nginx
+recover_nginx
+[[ "${nginx_restarts}" == 1 && "${alive}" == 1 && "${SHUTDOWN_REQUESTED}" == 0 ]]
+jq -e '. == ["pending","overlap"]' "${RESUME_FILE}" >/dev/null
 shutdown_handler
+nginx_alive=0
+recover_nginx
+[[ "${nginx_restarts}" == 1 ]]
 jq -e 'sort == ["new","overlap","pending"]' "${RESUME_FILE}" >/dev/null
 
 # On the following boot, acknowledge the combined list. A fresh shutdown

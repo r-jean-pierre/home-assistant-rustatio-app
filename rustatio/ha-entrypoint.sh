@@ -130,16 +130,34 @@ register_discovery() {
 RUSTATIO_API="http://127.0.0.1:${PORT:-8080}"
 RESUME_FILE="/data/rustatio-resume.json"
 RUSTATIO_PID=""
+NGINX_PID=""
 RUSTATIO_READY=0
 SHUTDOWN_REQUESTED=0
 WAIT_INTERRUPTED=0
 
 RUSTATIO_CURL_TIMEOUT=(--connect-timeout 2 --max-time 5)
 
+start_nginx() {
+    nginx -g 'daemon off;' &
+    NGINX_PID=$!
+}
+
+recover_nginx() {
+    if [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && ! kill -0 "${NGINX_PID}" 2>/dev/null; then
+        local status=0
+        wait "${NGINX_PID}" || status=$?
+        if [ "${SHUTDOWN_REQUESTED}" -eq 0 ]; then
+            echo "[HA wrapper] WARNING: Nginx exited with status ${status}; restarting Ingress proxy."
+            start_nginx
+        fi
+    fi
+}
+
 wait_for_rustatio() {
     local attempts=0 delay=1
 
     while [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && kill -0 "${RUSTATIO_PID}" 2>/dev/null; do
+        recover_nginx
         if curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" "${RUSTATIO_API}/api/instances/summary" >/dev/null 2>&1; then
             return 0
         fi
@@ -256,8 +274,8 @@ nginx -t
 [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
 
 echo "[HA wrapper] Starting Nginx Ingress proxy..."
-nginx
-trap 'nginx -s quit 2>/dev/null || true' EXIT
+start_nginx
+trap 'kill -QUIT "${NGINX_PID}" 2>/dev/null || true' EXIT
 [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
 
 echo "[HA wrapper] Starting upstream Rustatio..."
@@ -277,6 +295,13 @@ elif wait_for_rustatio && [ "${SHUTDOWN_REQUESTED}" -eq 0 ]; then
     restore_running_instances
     RUSTATIO_READY=1
 fi
+
+# Keep Rustatio running while restarting a failed proxy. Repeated launch
+# failures are retried at this interval, without spinning or restarting Rustatio.
+while [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && kill -0 "${RUSTATIO_PID}" 2>/dev/null; do
+    recover_nginx
+    sleep 2
+done
 
 set +e
 # Retry a wait interrupted by a trapped signal to collect the child's status.

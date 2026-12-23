@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+wrapper=rustatio/ha-entrypoint.sh
+TEST_ROOT="$(mktemp -d)"
+export TEST_ROOT
+trap 'rm -rf -- "$TEST_ROOT"' EXIT
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    exit 1
+}
+
+# Execute the startup block verbatim apart from redirecting its filesystem
+# paths into the fixture. Stop before discovery or any service can start.
+sed -n '/^supervisor_curl() {/q; p' "$wrapper" |
+    sed -e 's|/data/options.json|"${TEST_ROOT}/options.json"|g' \
+        -e 's|/ha_share|${TEST_ROOT}/ha_share|g' \
+        -e 's| /torrents$| "${TEST_ROOT}/torrents"|' > "$TEST_ROOT/watch.sh"
+mkdir -p "$TEST_ROOT/ha_share/"{torrents,'nested folder'} "$TEST_ROOT/outside"
+ln -s "$TEST_ROOT/outside" "$TEST_ROOT/ha_share/escape"
+ln -s 'nested folder' "$TEST_ROOT/ha_share/internal"
+
+watch_case() {
+    local name="$1" expected="$2" link="$TEST_ROOT/torrents"
+    rm -f -- "$link" "$TEST_ROOT/options.json"
+    if [[ $# == 3 ]]; then
+        printf '%s' "$3" > "$TEST_ROOT/options.json"
+    fi
+    if bash "$TEST_ROOT/watch.sh" >"$TEST_ROOT/watch.log" 2>&1; then
+        [[ -n "$expected" && "$(readlink "$link")" == "$TEST_ROOT/ha_share/$expected" ]] ||
+            fail "$name: unexpected watch link"
+    else
+        [[ -z "$expected" && ! -L "$link" ]] || fail "$name: unexpected startup failure"
+        grep -Fq '[HA wrapper] ERROR:' "$TEST_ROOT/watch.log" || fail "$name: missing validation error"
+    fi
+}
+
+watch_case 'missing options file' torrents
+watch_case 'missing option' torrents '{}'
+watch_case 'null option' torrents '{"watch_folder":null}'
+watch_case 'relative path' torrents '{"watch_folder":"torrents"}'
+watch_case 'normalized path' 'nested folder' '{"watch_folder":"///nested folder///"}'
+watch_case 'internal symlink' 'nested folder' '{"watch_folder":"internal"}'
+watch_case 'empty file' '' ''
+watch_case 'invalid JSON' '' '{'
+watch_case 'non-object options' '' '[]'
+watch_case 'non-string value' '' '{"watch_folder":false}'
+watch_case 'empty value' '' '{"watch_folder":""}'
+watch_case 'blank value' '' '{"watch_folder":"   "}'
+watch_case 'share root' '' '{"watch_folder":"///"}'
+watch_case 'parent segment' '' '{"watch_folder":"torrents/../outside"}'
+watch_case 'current directory segment' '' '{"watch_folder":"torrents/./child"}'
+watch_case 'control character' '' '{"watch_folder":"torrents\nother"}'
+watch_case 'escaping symlink' '' '{"watch_folder":"escape/child"}'
+
+# Load the real discovery functions and replace only their external inputs.
+source <(sed -n '/^supervisor_curl() {/,/^RUSTATIO_API=/{ /^RUSTATIO_API=/!p; }' "$wrapper")
+SHUTDOWN_REQUESTED=0
+test_token='synthetic-supervisor-token'
+calls="$TEST_ROOT/calls"
+payload="$TEST_ROOT/payload"
+
+hostname() { printf '%s\n' synthetic-host; }
+
+curl() {
+    local header arg
+    for arg in "$@"; do
+        [[ "$arg" != *"$test_token"* ]] || { touch "$TEST_ROOT/leak"; return 1; }
+    done
+    [[ ! -v SUPERVISOR_TOKEN ]] || { touch "$TEST_ROOT/leak"; return 1; }
+    IFS= read -r header
+    [[ "$header" == "Authorization: Bearer $test_token" ]] || { touch "$TEST_ROOT/bad-header"; return 1; }
+    case "${!#}" in
+        */addons/self/info)
+            echo info >> "$calls"
+            [[ "$scenario" != unavailable ]] || return 7
+            if [[ "$scenario" == invalid-identity ]]; then
+                echo '{'
+            else
+                echo '{"data":{"slug":"synthetic-app"}}'
+            fi
+            ;;
+        */discovery)
+            if [[ " $* " == *' -X POST '* ]]; then
+                echo post >> "$calls"
+                printf '%s\n' "${@: -2:1}" > "$payload"
+                if [[ "$scenario" == invalid-post ]]; then
+                    echo '{'
+                else
+                    echo '{"data":{"uuid":"registered"}}'
+                fi
+            else
+                echo list >> "$calls"
+                case "$scenario" in
+                    existing) echo '{"data":{"discovery":[{"app":"synthetic-app","service":"rustatio","uuid":"existing"}]}}' ;;
+                    invalid-list) echo '{' ;;
+                    *) echo '{"data":{"discovery":[]}}' ;;
+                esac
+            fi
+            ;;
+        *) touch "$TEST_ROOT/unexpected-call"; return 1 ;;
+    esac
+}
+
+discovery_case() {
+    local scenario="$1" expected_calls="$2" message="$3"
+    : > "$calls"
+    export SUPERVISOR_TOKEN="$test_token"
+    if [[ "$scenario" == missing-token ]]; then unset SUPERVISOR_TOKEN; fi
+    register_discovery > "$TEST_ROOT/discovery.log" 2>&1
+    [[ "$(paste -sd ' ' "$calls")" == "$expected_calls" ]] || fail "$scenario: unexpected requests"
+    grep -Fq "$message" "$TEST_ROOT/discovery.log" || fail "$scenario: missing status message"
+    [[ ! -v SUPERVISOR_TOKEN && ! -e "$TEST_ROOT/leak" && ! -e "$TEST_ROOT/bad-header" &&
+        ! -e "$TEST_ROOT/unexpected-call" ]] || fail "$scenario: invalid request or token handling"
+    if grep -Fq "$test_token" "$TEST_ROOT/discovery.log"; then fail "$scenario: token in logs"; fi
+}
+
+discovery_case existing 'info list' 'already registered (existing)'
+discovery_case existing 'info list' 'already registered (existing)'
+discovery_case missing-token '' 'SUPERVISOR_TOKEN is unavailable'
+discovery_case invalid-identity info 'did not return the app slug'
+discovery_case unavailable info 'could not read app identity'
+discovery_case new 'info list post' 'Registered Home Assistant discovery (registered)'
+jq -e '. == {service:"rustatio",config:{host:"synthetic-host",port:8080}}' "$payload" >/dev/null
+discovery_case invalid-post 'info list post' 'invalid Supervisor discovery response'
+# Current behavior under an invalid list: registration is attempted anyway.
+discovery_case invalid-list 'info list post' 'Registered Home Assistant discovery (registered)'
+echo 'Watch-folder and Supervisor discovery tests passed.'

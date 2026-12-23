@@ -28,6 +28,7 @@ jobs:
           bash -n tests/selective-resume.sh
           shellcheck rustatio/ha-entrypoint.sh
           bash tests/selective-resume.sh
+          bash tests/watch-discovery.sh
 
   find:
     name: Find apps

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.6
+
+- Update the pinned multi-architecture Rustatio image from 2.19.1 to 2.19.3.
+- Include upstream accessibility and interface improvements, workflow handling
+  fixes for grid imports, and dependency updates.
+
 ## 1.0.5
 
 - Update the pinned upstream Rustatio image from `2.15.0` to `2.19.1`,

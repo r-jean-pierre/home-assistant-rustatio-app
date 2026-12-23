@@ -305,4 +305,4 @@ https://github.com/takitsu21/rustatio
 This App is an independent Home Assistant wrapper maintained by
 `r-jean-pierre`.
 
-App `1.0.5` uses Rustatio `2.19.1`.
+App `1.0.6` uses Rustatio `2.19.3`.

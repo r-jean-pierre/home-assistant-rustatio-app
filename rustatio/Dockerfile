@@ -1,4 +1,4 @@
-ARG UPSTREAM_IMAGE=ghcr.io/takitsu21/rustatio:2.19.1@sha256:9e26d703706b0cdf8f824e92c421e71954c4faa7f9f4357d1d2f7259bffcba93
+ARG UPSTREAM_IMAGE=ghcr.io/takitsu21/rustatio:2.19.3@sha256:c6a94fe49c46ce13bd71a36cbcd5b1d1f5d8de4af304e910a8ddddb54b3a18a2
 
 FROM ${UPSTREAM_IMAGE}
 

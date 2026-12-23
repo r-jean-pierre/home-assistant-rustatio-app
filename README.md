@@ -2,7 +2,7 @@
 
 Home Assistant App repository for [Rustatio](https://github.com/takitsu21/rustatio).
 
-**App 1.0.5 · Rustatio 2.19.1** — Home Assistant Ingress, read-only torrent
+**App 1.0.6 · Rustatio 2.19.3** — Home Assistant Ingress, read-only torrent
 watch folder, persistent state and selective restart of previously running
 torrents.
 

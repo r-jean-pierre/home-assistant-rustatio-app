@@ -113,7 +113,9 @@ checks from a terminal do not validate the authenticated Ingress path.
 
 ## Optional direct LAN port
 
-Container port `8080` is declared but has no host mapping by default.
+Rustatio listens on container port `8080`. Keep that internal port fixed
+because Ingress, Supervisor discovery, and the health check all use it.
+The port has no host mapping by default.
 
 If direct LAN access is required, assign a host port in the App's **Network**
 configuration.
@@ -220,6 +222,9 @@ requests until the API responds, Rustatio exits or shutdown begins. If the API
 rejects a restart, the next normal shutdown saves the pending IDs together
 with currently active IDs. After acknowledgement, the wrapper removes the
 resume file. Rustatio starts the requested instances in the background.
+
+An abrupt stop such as a power failure or a forced kill can skip the shutdown
+snapshot. The next startup may have no fresh list of instances to resume.
 
 Previous validation: selective restart was tested in Docker and the maintainer
 also confirmed Ingress, torrent persistence and selective restart after the

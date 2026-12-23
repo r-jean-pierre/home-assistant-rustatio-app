@@ -5,3 +5,4 @@
 *.yml text eol=lf
 Dockerfile text eol=lf
 *.conf text eol=lf
+/rustatio/apparmor.txt text eol=lf

@@ -13,6 +13,8 @@ fail() {
 
 # Execute the startup block verbatim apart from redirecting its filesystem
 # paths into the fixture. Stop before discovery or any service can start.
+# TEST_ROOT is expanded when the generated script runs.
+# shellcheck disable=SC2016
 sed -n '/^supervisor_curl() {/q; p' "$wrapper" |
     sed -e 's|/data/options.json|"${TEST_ROOT}/options.json"|g' \
         -e 's|/ha_share|${TEST_ROOT}/ha_share|g' \
@@ -55,14 +57,20 @@ watch_case 'control character' '' '{"watch_folder":"torrents\nother"}'
 watch_case 'escaping symlink' '' '{"watch_folder":"escape/child"}'
 
 # Load the real discovery functions and replace only their external inputs.
+# shellcheck source=/dev/null
 source <(sed -n '/^supervisor_curl() {/,/^RUSTATIO_API=/{ /^RUSTATIO_API=/!p; }' "$wrapper")
+# Consumed by register_discovery in the extracted wrapper.
+# shellcheck disable=SC2034
 SHUTDOWN_REQUESTED=0
 test_token='synthetic-supervisor-token'
 calls="$TEST_ROOT/calls"
 captured_payload="$TEST_ROOT/payload"
 
+# These mocks are called by the extracted discovery functions.
+# shellcheck disable=SC2329,SC2317
 hostname() { printf '%s\n' synthetic-host; }
 
+# shellcheck disable=SC2329,SC2317
 curl() {
     local header arg
     for arg in "$@"; do

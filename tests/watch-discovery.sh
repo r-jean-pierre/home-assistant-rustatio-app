@@ -59,7 +59,7 @@ source <(sed -n '/^supervisor_curl() {/,/^RUSTATIO_API=/{ /^RUSTATIO_API=/!p; }'
 SHUTDOWN_REQUESTED=0
 test_token='synthetic-supervisor-token'
 calls="$TEST_ROOT/calls"
-payload="$TEST_ROOT/payload"
+captured_payload="$TEST_ROOT/payload"
 
 hostname() { printf '%s\n' synthetic-host; }
 
@@ -84,7 +84,7 @@ curl() {
         */discovery)
             if [[ " $* " == *' -X POST '* ]]; then
                 echo post >> "$calls"
-                printf '%s\n' "${@: -2:1}" > "$payload"
+                printf '%s\n' "${@: -2:1}" > "$captured_payload"
                 if [[ "$scenario" == invalid-post ]]; then
                     echo '{'
                 else
@@ -122,7 +122,7 @@ discovery_case missing-token '' 'SUPERVISOR_TOKEN is unavailable'
 discovery_case invalid-identity info 'did not return the app slug'
 discovery_case unavailable info 'could not read app identity'
 discovery_case new 'info list post' 'Registered Home Assistant discovery (registered)'
-jq -e '. == {service:"rustatio",config:{host:"synthetic-host",port:8080}}' "$payload" >/dev/null
+jq -e '. == {service:"rustatio",config:{host:"synthetic-host",port:8080}}' "$captured_payload" >/dev/null
 discovery_case invalid-post 'info list post' 'invalid Supervisor discovery response'
 # Current behavior under an invalid list: registration is attempted anyway.
 discovery_case invalid-list 'info list post' 'Registered Home Assistant discovery (registered)'

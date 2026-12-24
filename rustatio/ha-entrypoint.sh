@@ -1,6 +1,9 @@
 #!/bin/bash
 set -Eeuo pipefail
 
+# Ingress, Supervisor discovery, and the health check use this internal port.
+export PORT=8080
+
 APP_VERSION="$(cat /ha-app-version 2>/dev/null || printf 'unknown')"
 UPSTREAM_IMAGE="$(cat /ha-upstream-image 2>/dev/null || printf 'unknown')"
 
@@ -48,7 +51,7 @@ echo "============================================================"
 echo " Rustatio Home Assistant App"
 echo " App version    : ${APP_VERSION}"
 echo " Upstream image : ${UPSTREAM_IMAGE}"
-echo " Rustatio port  : ${PORT:-8080}"
+echo " Rustatio port  : ${PORT}"
 echo " Ingress proxy  : http://127.0.0.1:8099"
 echo " Watch option   : ${WATCH_OPTION}"
 echo " Watch source   : ${WATCH_SOURCE} (read-only)"
@@ -127,7 +130,7 @@ register_discovery() {
     fi
 }
 
-RUSTATIO_API="http://127.0.0.1:${PORT:-8080}"
+RUSTATIO_API="http://127.0.0.1:8080"
 RESUME_FILE="/data/rustatio-resume.json"
 RUSTATIO_PID=""
 NGINX_PID=""

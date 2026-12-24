@@ -91,6 +91,10 @@ Home Assistant `/share` is mounted at:
 
 with read-only permissions.
 
+Rustatio's grid option to delete source `.torrent` files cannot remove files
+from this read-only share. Leave that option unchecked to remove instances
+without requesting file deletion.
+
 The selected source folder is linked to `/torrents`. Rustatio can read torrent
 metadata but cannot modify the Home Assistant share through this mount.
 
@@ -310,4 +314,4 @@ https://github.com/takitsu21/rustatio
 This App is an independent Home Assistant wrapper maintained by
 `r-jean-pierre`.
 
-App `1.0.6` uses Rustatio `2.19.3`.
+App `1.0.7` uses Rustatio `2.20.1`.

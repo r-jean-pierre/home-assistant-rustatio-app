@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 # Load the lifecycle functions without starting services or accessing /data.
-# shellcheck source=rustatio/ha-entrypoint.sh
+# shellcheck source=/dev/null
 source <(sed -n '/^RUSTATIO_API=/,/^trap shutdown_handler/{ /^trap shutdown_handler/!p; }' rustatio/ha-entrypoint.sh)
 
 scratch="$(mktemp -d)"
@@ -20,6 +20,8 @@ ack=false
 summary='{"success":true,"data":[]}'
 alive=1
 
+# The extracted wrapper calls these mocks indirectly.
+# shellcheck disable=SC2329,SC2317
 kill() {
     case "$1" in
         -0)
@@ -34,16 +36,20 @@ kill() {
     esac
 }
 
+# shellcheck disable=SC2329,SC2317
 wait() { [[ "$1" == "${NGINX_PID}" ]] && return 17; return 1; }
 
+# shellcheck disable=SC2329,SC2317
 start_nginx() {
     nginx_alive=1
     nginx_restarts=$((nginx_restarts + 1))
     NGINX_PID=789
 }
 
+# shellcheck disable=SC2329,SC2317
 sleep() { echo "$1" >> "${scratch}/delays"; }
 
+# shellcheck disable=SC2329,SC2317
 curl() {
     local count prev='' arg
     case "${!#}" in
@@ -70,6 +76,8 @@ wait_for_rustatio
 [[ "$(cat "${attempts_file}")" == 61 ]]
 [[ "$(tail -1 "${scratch}/delays")" == 5 ]]
 restore_running_instances
+# Consumed by shutdown_handler in the extracted wrapper.
+# shellcheck disable=SC2034
 RUSTATIO_READY=1
 jq -e '.ids == ["pending","overlap"]' "${post_file}" >/dev/null
 summary='{"success":true,"data":[{"id":"overlap","state":"running"},{"id":"new","state":"starting"},{"id":"idle","state":"stopped"}]}'

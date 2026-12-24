@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.7
+
+- Update the pinned multi-architecture Rustatio image from 2.19.3 to 2.20.1.
+  Upstream changes include total seed time and optional source-file deletion
+  from the grid. Source-file deletion is unavailable on the read-only share.
+- Recover Ingress by restarting Nginx after an unexpected exit while Rustatio
+  keeps running.
+- Keep Rustatio on internal port 8080. Home Assistant can still map a
+  different host port for LAN access.
+- Extend Bash syntax checks and ShellCheck to the wrapper test scripts.
+
 ## 1.0.6
 
 - Update the pinned multi-architecture Rustatio image from 2.19.1 to 2.19.3.

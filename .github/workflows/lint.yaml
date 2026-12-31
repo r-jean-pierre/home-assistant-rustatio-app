@@ -34,11 +34,12 @@ jobs:
       - name: Check and test the wrapper
         run: |
           bash -n rustatio/ha-entrypoint.sh
-          for script in tests/*.sh; do bash -n "$script" || exit; done
-          shellcheck rustatio/ha-entrypoint.sh tests/*.sh
+          for script in tests/*.sh .github/scripts/*.sh; do bash -n "$script" || exit; done
+          shellcheck rustatio/ha-entrypoint.sh tests/*.sh .github/scripts/*.sh
           bash tests/selective-resume.sh
           bash tests/watch-discovery.sh
           bash tests/ingress-proxy.sh
+          bash tests/builder-select.sh
           app_version="$(awk '/^version:/ { gsub(/["'\'']/, "", $2); print $2; exit }' rustatio/config.yaml)"
           upstream_ver="$(sed -n 's|^ARG UPSTREAM_IMAGE=ghcr\.io/takitsu21/rustatio:\([^@]*\)@sha256:[0-9a-f]\{64\}$|\1|p' rustatio/Dockerfile)"
           test -n "${app_version}" && test -n "${upstream_ver}"

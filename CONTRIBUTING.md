@@ -77,6 +77,7 @@ shellcheck rustatio/ha-entrypoint.sh tests/*.sh
 bash tests/selective-resume.sh
 bash tests/watch-discovery.sh
 bash tests/ingress-proxy.sh
+bash tests/builder-select.sh
 git diff --check
 ```
 
@@ -111,11 +112,23 @@ check that active instances resume and stopped instances remain stopped.
 Report simulated API tests, Docker tests, real Home Assistant tests and
 manual browser checks separately. A mock does not prove end-to-end behavior.
 
-GitHub Actions runs the Home Assistant App linter. For monitored source
-changes, the Builder workflow builds `amd64` and `aarch64` images on pull
-requests without publishing them. Documentation-only changes may skip image
-builds. Each image build runs `nginx -t` against the packaged Ingress
-configuration. Use the browser checks above to verify routing and live updates.
+GitHub Actions runs the Home Assistant App linter and wrapper/CI tests. For
+pull requests touching runtime or build workflow files, the Builder workflow
+runs the container smoke test and validates `amd64` and `aarch64` builds
+without publishing. On pushes to `main`:
+
+- documentation, Dependabot config, and unit-test-only changes skip image
+  builds and GHCR publication;
+- build-workflow-only changes run the smoke test and `amd64`/`aarch64`
+  validation builds without writing to GHCR or moving `latest`;
+- runtime changes publish to GHCR (`<version>` and `latest`) only when
+  `version` in `rustatio/config.yaml` is incremented and the GHCR immutability
+  guard confirms the version tag is not already published; runtime changes on
+  `main` without a version bump fail explicitly without overwriting existing
+  images.
+
+Each image build runs `nginx -t` against the packaged Ingress configuration.
+Use the browser checks above to verify routing and live updates.
 
 ## License
 

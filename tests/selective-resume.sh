@@ -12,6 +12,7 @@ RUSTATIO_PID=123
 NGINX_PID=456
 nginx_alive=1
 nginx_restarts=0
+nginx_quit_sent=0
 attempts_file="${scratch}/requests"
 post_file="${scratch}/post.json"
 printf '0\n' > "${attempts_file}"
@@ -52,19 +53,26 @@ kill() {
                 [[ "$2" == "${RUSTATIO_PID}" && "${alive}" == 1 ]]
             fi
             ;;
+        -QUIT) nginx_quit_sent=$((nginx_quit_sent + 1)); nginx_alive=0 ;;
         -TERM) alive=0 ;;
         *) return 1 ;;
     esac
 }
 
 # shellcheck disable=SC2329,SC2317
-wait() { [[ "$1" == "${NGINX_PID}" ]] && return 17; return 1; }
+wait() {
+    if [[ -n "${NGINX_PID}" && "${1:-}" == "${NGINX_PID}" ]]; then
+        return 17
+    fi
+    builtin wait "$@"
+}
 
 # shellcheck disable=SC2329,SC2317
 start_nginx() {
     nginx_alive=1
     nginx_restarts=$((nginx_restarts + 1))
     NGINX_PID=789
+    NGINX_STARTED_AT="${SECONDS}"
 }
 
 # shellcheck disable=SC2329,SC2317
@@ -72,7 +80,14 @@ sleep() { echo "$1" >> "${scratch}/delays"; }
 
 # shellcheck disable=SC2329,SC2317
 curl() {
-    local count prev='' arg
+    local count prev='' arg header=''
+    if [[ -n "${AUTH_TOKEN:-}" ]]; then
+        for arg in "$@"; do
+            [[ "$arg" != *"${AUTH_TOKEN}"* ]] || { touch "${scratch}/auth-leak"; return 1; }
+        done
+        IFS= read -r header || true
+        [[ "${header}" == "Authorization: Bearer ${AUTH_TOKEN}" ]] || { touch "${scratch}/auth-missing"; return 1; }
+    fi
     case "${!#}" in
         */api/instances/summary)
             read -r count < "${attempts_file}"
@@ -248,4 +263,48 @@ SHUTDOWN_REQUESTED=0
 alive=0
 if wait_for_rustatio; then exit 1; fi
 [[ "$(cat "${attempts_file}")" == "${previous_count}" ]]
+
+# Progressive Nginx recovery backoff prevents tight crash loops and resets after 30s uptime.
+SHUTDOWN_REQUESTED=0
+NGINX_PID=456
+NGINX_STARTED_AT="${SECONDS}"
+NGINX_BACKOFF=0
+NGINX_NEXT_RETRY=0
+nginx_restarts=0
+nginx_alive=0
+recover_nginx
+[[ "${nginx_restarts}" == 1 && "${NGINX_BACKOFF}" == 2 ]]
+nginx_alive=0
+recover_nginx
+[[ "${nginx_restarts}" == 1 && -z "${NGINX_PID}" && "${NGINX_BACKOFF}" == 4 ]]
+SECONDS=$((NGINX_NEXT_RETRY))
+recover_nginx
+[[ "${nginx_restarts}" == 2 && "${nginx_alive}" == 1 ]]
+SECONDS=$((NGINX_STARTED_AT + 31))
+recover_nginx
+[[ "${NGINX_BACKOFF}" == 0 ]]
+
+# Graceful Nginx stop sends SIGQUIT and clears NGINX_PID.
+nginx_quit_sent=0
+stop_nginx
+[[ "${nginx_quit_sent}" == 1 && -z "${NGINX_PID}" ]]
+
+# Wrapper internal API calls pass AUTH_TOKEN via stdin header without leaking it in argv.
+AUTH_TOKEN="synthetic-auth-bearer"
+SHUTDOWN_REQUESTED=0
+alive=1
+ack=true
+summary_fail=0
+summary='{"success":true,"data":[{"id":"auth-inst","state":"running"}]}'
+rm -f "${RESUME_FILE}" "${post_file}" "${scratch}/auth-leak" "${scratch}/auth-missing"
+wait_for_rustatio
+shutdown_handler
+jq -e '. == ["auth-inst"]' "${RESUME_FILE}" >/dev/null
+SHUTDOWN_REQUESTED=0
+alive=1
+restore_running_instances
+jq -e '.ids == ["auth-inst"]' "${post_file}" >/dev/null
+[[ ! -e "${RESUME_FILE}" && ! -e "${scratch}/auth-leak" && ! -e "${scratch}/auth-missing" ]]
+unset AUTH_TOKEN
+
 echo "Selective resume tests passed."

@@ -71,11 +71,12 @@ if env | grep -Eq '^(SUPERVISOR_TOKEN|HASSIO_TOKEN|SUPERVISOR_API_TOKEN)='; then
 fi
 EOF
 rm -f -- "$TEST_ROOT/torrents" "$TEST_ROOT/options.json"
-SUPERVISOR_TOKEN="$test_token" HASSIO_TOKEN="$test_hassio_token" EXPECTED_CAPTURE="$test_token" \
+SUPERVISOR_API_TOKEN="pre-exported-stale" SUPERVISOR_TOKEN="$test_token" HASSIO_TOKEN="$test_hassio_token" EXPECTED_CAPTURE="$test_token" \
     bash "$TEST_ROOT/early-token.sh" >"$TEST_ROOT/early.out" 2>"$TEST_ROOT/early.err" ||
-    fail 'early token capture: SUPERVISOR_TOKEN priority or unexport check failed'
+    fail 'early token capture: SUPERVISOR_TOKEN priority or export -n check failed'
 if grep -Fq "$test_token" "$TEST_ROOT/early.out" "$TEST_ROOT/early.err" ||
-    grep -Fq "$test_hassio_token" "$TEST_ROOT/early.out" "$TEST_ROOT/early.err"; then
+    grep -Fq "$test_hassio_token" "$TEST_ROOT/early.out" "$TEST_ROOT/early.err" ||
+    grep -Fq "pre-exported-stale" "$TEST_ROOT/early.out" "$TEST_ROOT/early.err"; then
     fail 'early token capture: token leaked in startup output'
 fi
 
@@ -116,6 +117,8 @@ curl() {
             [[ "$scenario" != unavailable ]] || return 7
             if [[ "$scenario" == invalid-identity ]]; then
                 echo '{'
+            elif [[ "$scenario" == supervisor-host ]]; then
+                echo '{"data":{"slug":"synthetic-app","hostname":"supervisor-assigned-host"}}'
             else
                 echo '{"data":{"slug":"synthetic-app"}}'
             fi
@@ -179,6 +182,8 @@ discovery_case invalid-identity info 'did not return the app slug'
 discovery_case unavailable info 'could not read app identity'
 discovery_case new 'info list post' 'Registered Home Assistant discovery (registered)'
 jq -e '. == {service:"rustatio",config:{host:"synthetic-host",port:8080}}' "$captured_payload" >/dev/null
+discovery_case supervisor-host 'info list post' 'Registered Home Assistant discovery (registered)'
+jq -e '. == {service:"rustatio",config:{host:"supervisor-assigned-host",port:8080}}' "$captured_payload" >/dev/null
 discovery_case invalid-post 'info list post' 'invalid Supervisor discovery response'
 # Current behavior under an invalid list: registration is attempted anyway.
 discovery_case invalid-list 'info list post' 'Registered Home Assistant discovery (registered)'

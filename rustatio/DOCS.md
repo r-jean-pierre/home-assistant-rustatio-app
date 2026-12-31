@@ -227,8 +227,10 @@ rejects a restart, the next normal shutdown saves the pending IDs together
 with currently active IDs. After acknowledgement, the wrapper removes the
 resume file. Rustatio starts the requested instances in the background. If
 `/data/rustatio-resume.json` is corrupted or has an invalid schema, the wrapper
-moves it to `/data/rustatio-resume.json.invalid` so subsequent shutdowns can
-save a fresh resume state without losing the corrupted file for inspection.
+moves it to `/data/rustatio-resume.json.invalid` (or a unique timestamped
+suffix if a quarantine file already exists) so subsequent shutdowns can save a
+fresh resume state without losing earlier files for inspection. Read or access
+errors leave the file untouched instead of treating it as corrupted.
 
 An abrupt stop such as a power failure or a forced kill can skip the shutdown
 snapshot. The next startup may have no fresh list of instances to resume.

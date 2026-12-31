@@ -1,6 +1,11 @@
 #!/bin/bash
 set -Eeuo pipefail
 
+# Capture Supervisor tokens in an unexported shell variable and remove exported
+# token variables before starting any child process (including nginx -t).
+SUPERVISOR_API_TOKEN="${SUPERVISOR_TOKEN:-${HASSIO_TOKEN:-}}"
+unset SUPERVISOR_TOKEN HASSIO_TOKEN
+
 # Ingress, Supervisor discovery, and the health check use this internal port.
 export PORT=8080
 
@@ -68,8 +73,8 @@ supervisor_curl() {
 }
 
 register_discovery() {
-    local supervisor_token="${SUPERVISOR_TOKEN:-${HASSIO_TOKEN:-}}"
-    unset SUPERVISOR_TOKEN HASSIO_TOKEN
+    local supervisor_token="${SUPERVISOR_API_TOKEN:-${SUPERVISOR_TOKEN:-${HASSIO_TOKEN:-}}}"
+    unset SUPERVISOR_API_TOKEN SUPERVISOR_TOKEN HASSIO_TOKEN
     if [ -z "${supervisor_token}" ]; then
         echo "[HA wrapper] WARNING: SUPERVISOR_TOKEN is unavailable; skipping Home Assistant discovery."
         return 0
@@ -176,19 +181,54 @@ wait_for_rustatio() {
     return 1
 }
 
-is_valid_resume_file() {
-    jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "string"))' "$1" >/dev/null 2>&1
+check_resume_file() {
+    local file="$1"
+    local status=0
+
+    if [ ! -f "${file}" ] || [ ! -r "${file}" ] || ! cat "${file}" >/dev/null 2>&1; then
+        return 2
+    fi
+
+    jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "string" and length > 0))' "${file}" >/dev/null 2>&1 || status=$?
+    case "${status}" in
+        0) return 0 ;;
+        2) return 2 ;;
+        *) return 1 ;;
+    esac
 }
 
 quarantine_invalid_resume_file() {
     local file="$1"
-    local quarantine_file="${RESUME_FILE}.invalid"
+    local base="${RESUME_FILE}.invalid"
+    local candidate="${base}"
+    local stamp="" suffix=0
 
-    if mv "${file}" "${quarantine_file}" 2>/dev/null; then
-        echo "[HA wrapper] WARNING: invalid resume file moved to ${quarantine_file}." >&2
-        return 0
-    fi
-    echo "[HA wrapper] WARNING: invalid resume file could not be moved; leaving it untouched." >&2
+    while [ "${suffix}" -lt 100 ]; do
+        if [ ! -e "${candidate}" ] && [ ! -L "${candidate}" ]; then
+            if ln "${file}" "${candidate}" 2>/dev/null; then
+                if rm -f "${file}" 2>/dev/null; then
+                    echo "[HA wrapper] WARNING: invalid resume file moved to ${candidate}." >&2
+                    return 0
+                fi
+                rm -f "${candidate}" 2>/dev/null || true
+                break
+            fi
+            if [ ! -e "${candidate}" ] && [ ! -L "${candidate}" ]; then
+                if mv "${file}" "${candidate}" 2>/dev/null; then
+                    echo "[HA wrapper] WARNING: invalid resume file moved to ${candidate}." >&2
+                    return 0
+                fi
+                break
+            fi
+        fi
+        if [ -z "${stamp}" ]; then
+            stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+        fi
+        suffix=$((suffix + 1))
+        candidate="${base}.${stamp}.${suffix}"
+    done
+
+    echo "[HA wrapper] WARNING: invalid resume file could not be quarantined; leaving it untouched." >&2
     return 1
 }
 
@@ -196,6 +236,7 @@ quarantine_invalid_resume_file() {
 # shellcheck disable=SC2329
 save_running_instances() {
     local response tmp_file pending_file="${1:-/dev/null}"
+    local active_ids
 
     tmp_file="${RESUME_FILE}.tmp"
 
@@ -204,27 +245,46 @@ save_running_instances() {
         return 0
     fi
 
-    if [ "${pending_file}" != "/dev/null" ] && [ -f "${pending_file}" ] && ! is_valid_resume_file "${pending_file}"; then
-        quarantine_invalid_resume_file "${pending_file}" || true
-        pending_file="/dev/null"
+    if ! active_ids="$(jq -se '
+        select(length == 1) | .[0]
+        | select(.success == true and (.data | type == "array"))
+        | [.data[] | select(type == "object" and (.state == "running" or .state == "starting")) | .id]
+        | select(all(.[]; type == "string" and length > 0))
+    ' <<<"${response}" 2>/dev/null)"; then
+        echo "[HA wrapper] WARNING: could not build resume state; previous file was kept." >&2
+        return 0
+    fi
+
+    if [ "${pending_file}" != "/dev/null" ] && [ -f "${pending_file}" ]; then
+        local pending_status=0
+        check_resume_file "${pending_file}" || pending_status=$?
+        if [ "${pending_status}" -eq 2 ]; then
+            echo "[HA wrapper] WARNING: could not read pending resume file; leaving it untouched." >&2
+            return 0
+        elif [ "${pending_status}" -ne 0 ]; then
+            if ! quarantine_invalid_resume_file "${pending_file}"; then
+                echo "[HA wrapper] WARNING: aborting resume file replacement because quarantine failed." >&2
+                return 0
+            fi
+            pending_file="/dev/null"
+        fi
     fi
 
     if ! jq -se --slurpfile pending "${pending_file}" '
         select(length == 1) | .[0]
-        | select(.success == true and (.data | type == "array"))
-        | [.data[] | select(.state == "running" or .state == "starting") | .id]
+        | select(type == "array" and all(.[]; type == "string" and length > 0))
         | if ($pending | length) == 0 then .
-          elif ($pending | length) == 1 and ($pending[0] | type == "array" and all(.[]; type == "string"))
+          elif ($pending | length) == 1 and ($pending[0] | type == "array" and all(.[]; type == "string" and length > 0))
           then (. + $pending[0]) | unique
           else error("invalid pending resume file") end
-    ' <<<"${response}" >"${tmp_file}"; then
-        echo "[HA wrapper] WARNING: could not build resume state; previous file was kept."
+    ' <<<"${active_ids}" >"${tmp_file}"; then
+        echo "[HA wrapper] WARNING: could not build resume state; previous file was kept." >&2
         rm -f "${tmp_file}"
         return 0
     fi
 
     if ! mv "${tmp_file}" "${RESUME_FILE}"; then
-        echo "[HA wrapper] WARNING: could not update the resume file."
+        echo "[HA wrapper] WARNING: could not update the resume file." >&2
         rm -f "${tmp_file}"
         return 0
     fi
@@ -232,11 +292,15 @@ save_running_instances() {
 }
 
 restore_running_instances() {
-    local payload count response
+    local payload count response status=0
 
     [ -f "${RESUME_FILE}" ] || return 0
 
-    if ! is_valid_resume_file "${RESUME_FILE}"; then
+    check_resume_file "${RESUME_FILE}" || status=$?
+    if [ "${status}" -eq 2 ]; then
+        echo "[HA wrapper] WARNING: could not read resume file; leaving it untouched." >&2
+        return 0
+    elif [ "${status}" -ne 0 ]; then
         quarantine_invalid_resume_file "${RESUME_FILE}" || true
         return 0
     fi

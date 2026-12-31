@@ -18,7 +18,28 @@ printf '0\n' > "${attempts_file}"
 ready_after=60
 ack=false
 summary='{"success":true,"data":[]}'
+summary_fail=0
 alive=1
+block_quarantine=0
+block_read=0
+
+# shellcheck disable=SC2329,SC2317
+ln() {
+    [[ "${block_quarantine}" == 0 ]] || return 1
+    command ln "$@"
+}
+
+# shellcheck disable=SC2329,SC2317
+mv() {
+    [[ "${block_quarantine}" == 0 || "$1" != "${RESUME_FILE}" ]] || return 1
+    command mv "$@"
+}
+
+# shellcheck disable=SC2329,SC2317
+cat() {
+    [[ "${block_read}" == 0 || "${1:-}" != "${RESUME_FILE}" ]] || return 1
+    command cat "$@"
+}
 
 # The extracted wrapper calls these mocks indirectly.
 # shellcheck disable=SC2329,SC2317
@@ -58,6 +79,7 @@ curl() {
             count=$((count + 1))
             echo "${count}" > "${attempts_file}"
             (( count > ready_after )) || return 22
+            [[ "${summary_fail}" == 0 ]] || return 22
             printf '%s\n' "${summary}"
             ;;
         */api/grid/start)
@@ -103,6 +125,120 @@ jq -e '.ids | sort == ["new","overlap","pending"]' "${post_file}" >/dev/null
 summary='{"success":true,"data":[]}'
 shutdown_handler
 jq -e '. == []' "${RESUME_FILE}" >/dev/null
+
+# Corrupted resume file at startup is quarantined and does not block future saves.
+rm -f "${post_file}" "${RESUME_FILE}.invalid"*
+printf '{corrupt\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+restore_running_instances 2>/dev/null
+[[ ! -e "${RESUME_FILE}" && ! -e "${post_file}" ]]
+[[ "$(cat "${RESUME_FILE}.invalid")" == '{corrupt' ]]
+summary='{"success":true,"data":[{"id":"recovered","state":"running"}]}'
+shutdown_handler
+jq -e '. == ["recovered"]' "${RESUME_FILE}" >/dev/null
+
+# Existing quarantine file must never be overwritten; a unique name is created on collision.
+rm -f "${post_file}"
+printf '[123]\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+restore_running_instances 2>/dev/null
+[[ ! -e "${RESUME_FILE}" && ! -e "${post_file}" ]]
+[[ "$(cat "${RESUME_FILE}.invalid")" == '{corrupt' ]]
+shopt -s nullglob
+collision_files=("${RESUME_FILE}.invalid."*)
+shopt -u nullglob
+[[ "${#collision_files[@]}" == 1 ]]
+[[ "$(cat "${collision_files[0]}")" == '[123]' ]]
+
+# Empty string ID in resume file is treated as schema-invalid and quarantined with a new unique name.
+rm -f "${post_file}"
+printf '[""]\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+restore_running_instances 2>/dev/null
+[[ ! -e "${RESUME_FILE}" && ! -e "${post_file}" ]]
+[[ "$(cat "${RESUME_FILE}.invalid")" == '{corrupt' ]]
+shopt -s nullglob
+collision_files=("${RESUME_FILE}.invalid."*)
+shopt -u nullglob
+[[ "${#collision_files[@]}" == 2 ]]
+
+# Corrupted resume file present at shutdown is quarantined without clobbering existing quarantines.
+printf 'not-json\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+summary='{"success":true,"data":[{"id":"live-after-corrupt","state":"running"}]}'
+shutdown_handler 2>/dev/null
+[[ "$(cat "${RESUME_FILE}.invalid")" == '{corrupt' ]]
+shopt -s nullglob
+collision_files=("${RESUME_FILE}.invalid."*)
+shopt -u nullglob
+[[ "${#collision_files[@]}" == 3 ]]
+jq -e '. == ["live-after-corrupt"]' "${RESUME_FILE}" >/dev/null
+
+# If quarantine fails during shutdown, abort replacing the resume file and preserve it untouched.
+rm -f "${RESUME_FILE}.invalid"*
+printf '{cannot-quarantine\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+block_quarantine=1
+summary='{"success":true,"data":[{"id":"should-not-overwrite","state":"running"}]}'
+shutdown_handler 2>/dev/null
+block_quarantine=0
+[[ "$(cat "${RESUME_FILE}")" == '{cannot-quarantine' ]]
+[[ ! -e "${RESUME_FILE}.invalid" && ! -e "${RESUME_FILE}.tmp" ]]
+
+# Read/access errors must not be treated as corruption or trigger quarantine/replacement.
+rm -f "${post_file}" "${RESUME_FILE}.invalid"*
+printf '["unreadable-valid"]\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+block_read=1
+restore_running_instances 2>/dev/null
+[[ ! -e "${post_file}" && ! -e "${RESUME_FILE}.invalid" ]]
+summary='{"success":true,"data":[{"id":"should-not-overwrite","state":"running"}]}'
+shutdown_handler 2>/dev/null
+block_read=0
+[[ "$(cat "${RESUME_FILE}")" == '["unreadable-valid"]' ]]
+[[ ! -e "${RESUME_FILE}.invalid" && ! -e "${RESUME_FILE}.tmp" ]]
+
+# Real filesystem permission denial (when running non-root) also leaves the file untouched.
+if [[ "$(id -u)" -ne 0 ]]; then
+    chmod 000 "${RESUME_FILE}"
+    SHUTDOWN_REQUESTED=0
+    alive=1
+    restore_running_instances 2>/dev/null
+    summary='{"success":true,"data":[{"id":"should-not-overwrite","state":"running"}]}'
+    shutdown_handler 2>/dev/null
+    chmod 600 "${RESUME_FILE}"
+    [[ "$(cat "${RESUME_FILE}")" == '["unreadable-valid"]' ]]
+    [[ ! -e "${RESUME_FILE}.invalid" && ! -e "${RESUME_FILE}.tmp" ]]
+fi
+
+# A valid resume file is preserved if Rustatio cannot be queried, returns invalid JSON,
+# or returns running/starting entries with invalid instance IDs.
+printf '["keep-me"]\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+summary_fail=1
+shutdown_handler
+jq -e '. == ["keep-me"]' "${RESUME_FILE}" >/dev/null
+for bad_summary in \
+    '{' \
+    '{"success":true,"data":[{"id":"","state":"running"}]}' \
+    '{"success":true,"data":[{"id":42,"state":"starting"}]}' \
+    '{"success":true,"data":[{"state":"running"}]}'
+do
+    SHUTDOWN_REQUESTED=0
+    alive=1
+    summary_fail=0
+    summary="${bad_summary}"
+    shutdown_handler 2>/dev/null
+    jq -e '. == ["keep-me"]' "${RESUME_FILE}" >/dev/null
+    [[ ! -e "${RESUME_FILE}.tmp" ]]
+done
 
 # Neither shutdown nor an exited server should trigger further probes.
 previous_count="$(cat "${attempts_file}")"

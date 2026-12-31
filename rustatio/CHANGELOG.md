@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.8
+
+- Capture `SUPERVISOR_TOKEN` / `HASSIO_TOKEN` in an unexported shell variable
+  and unset both exported variables at wrapper startup before spawning child
+  processes (including `nginx -t`), then clear the temporary copy after
+  Supervisor discovery.
+- Quarantine corrupted or schema-invalid `/data/rustatio-resume.json` files to
+  `/data/rustatio-resume.json.invalid` (using a unique suffix on collision so
+  earlier quarantines are preserved), keep read/access failures distinct from
+  corruption, abort replacement if quarantine fails, and validate instance IDs
+  before writing a new resume file.
+- Validate the Nginx Ingress configuration with `nginx -t` before registering
+  Supervisor discovery, and send `watch_folder` path-segment errors to `stderr`.
+- Add GitHub Actions concurrency controls that cancel obsolete pull request
+  runs without interrupting `main` image publications.
+- Quote `version` in `config.yaml`, add explicit `curl` timeouts to the Docker
+  `HEALTHCHECK`, harmonize image labels, and add a minimal `.dockerignore`.
+- Expand wrapper regression tests and align repository documentation.
+
 ## 1.0.7
 
 - Update the pinned multi-architecture Rustatio image from 2.19.3 to 2.20.1.

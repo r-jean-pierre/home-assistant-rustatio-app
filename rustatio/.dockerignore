@@ -1,0 +1,4 @@
+*
+!Dockerfile
+!ha-entrypoint.sh
+!ingress-nginx.conf

@@ -16,7 +16,7 @@ body:
     id: app_version
     attributes:
       label: Rustatio App version
-      placeholder: "1.0.8"
+      placeholder: "1.0.9"
     validations:
       required: true
 

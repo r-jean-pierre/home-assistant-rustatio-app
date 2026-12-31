@@ -15,9 +15,12 @@ jobs:
     name: Prepare
     if: github.repository == 'r-jean-pierre/home-assistant-rustatio-app'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     outputs:
       architectures: ${{ steps.info.outputs.architectures }}
-      build_matrix: ${{ steps.matrix.outputs.matrix }}
+      build_matrix: ${{ steps.ghcr_guard.outputs.matrix }}
       image_name: ${{ steps.normalize.outputs.image_name }}
       name: ${{ steps.normalize.outputs.name }}
       description: ${{ steps.normalize.outputs.description }}
@@ -77,6 +80,108 @@ jobs:
           image-name: ${{ steps.normalize.outputs.image_name }}
           registry-prefix: ${{ steps.normalize.outputs.registry_prefix }}
 
+      - name: Check GHCR tag immutability
+        id: ghcr_guard
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_PREFIX: ${{ steps.normalize.outputs.registry_prefix }}
+          IMAGE_NAME: ${{ steps.normalize.outputs.image_name }}
+          APP_VERSION: ${{ steps.normalize.outputs.version }}
+          BASE_MATRIX: ${{ steps.matrix.outputs.matrix }}
+          IS_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -Eeuo pipefail
+          default_matrix="$(jq -c '.include |= map(. + {push_arch: false})' <<<"${BASE_MATRIX}")"
+
+          if [[ "${IS_PUBLISH}" != "true" ]]; then
+            echo "Non-publishing run (PR): skipping blocking GHCR immutability gate."
+            echo "matrix=${default_matrix}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${REGISTRY_PREFIX}" != ghcr.io/* ]]; then
+            echo "Skipping GHCR immutability check for non-GHCR registry: ${REGISTRY_PREFIX}"
+            echo "matrix=$(jq -c '.include |= map(. + {push_arch: true})' <<<"${BASE_MATRIX}")" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          accept="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+          check_manifest_status() {
+            local repo="$1" tag="$2" token="" tok_resp tok_code tok_body status="000" attempt
+            for attempt in 1 2 3; do
+              tok_resp="$(curl -sS --connect-timeout 5 --max-time 15 \
+                --config - \
+                -w '\n%{http_code}' \
+                "https://ghcr.io/token?scope=repository:${repo}:pull" <<<"user = \"x-access-token:${GHCR_TOKEN}\"" || printf '\n000')"
+              tok_code="${tok_resp##*$'\n'}"
+              tok_body="${tok_resp%$'\n'*}"
+              if [[ "${tok_code}" == "200" ]]; then
+                token="$(jq -er '.token | strings | select(length > 0)' <<<"${tok_body}")"
+                break
+              elif [[ "${tok_code}" == "401" || "${tok_code}" == "403" ]]; then
+                echo "::error::Unable to authenticate against GHCR token endpoint (HTTP ${tok_code}) for ${repo}." >&2
+                return 2
+              fi
+              sleep "$((attempt * 2))"
+            done
+            if [[ -z "${token}" ]]; then
+              echo "::error::Failed to obtain GHCR registry token for ${repo} after 3 attempts (last HTTP ${tok_code:-000})." >&2
+              return 3
+            fi
+
+            for attempt in 1 2 3; do
+              status="$(curl -sS --connect-timeout 5 --max-time 15 --head \
+                -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer ${token}" \
+                -H "Accept: ${accept}" \
+                "https://ghcr.io/v2/${repo}/manifests/${tag}" || printf '000')"
+              case "${status}" in
+                200|401|403|404) break ;;
+                *) sleep "$((attempt * 2))" ;;
+              esac
+            done
+
+            case "${status}" in
+              200|404) printf '%s\n' "${status}" ;;
+              401|403)
+                echo "::error::Unauthorized/forbidden (HTTP ${status}) checking GHCR manifest ${repo}:${tag}." >&2
+                return 2
+                ;;
+              *)
+                echo "::error::Transient/unexpected GHCR error (HTTP ${status}) checking manifest ${repo}:${tag}." >&2
+                return 3
+                ;;
+            esac
+          }
+
+          ns="${REGISTRY_PREFIX#ghcr.io/}"
+          main_repo="${ns}/${IMAGE_NAME}"
+          main_status="$(check_manifest_status "${main_repo}" "${APP_VERSION}")"
+          if [[ "${main_status}" == "200" ]]; then
+            echo "::error::Refusing to overwrite already-published GHCR manifest ${main_repo}:${APP_VERSION}. Bump version in rustatio/config.yaml before publishing."
+            exit 1
+          fi
+          echo "GHCR multi-arch manifest ${main_repo}:${APP_VERSION} is absent (404); checking per-architecture tags..."
+
+          updated_matrix='{"include":[]}'
+          while IFS= read -r entry; do
+            arch="$(jq -r '.arch' <<<"${entry}")"
+            image="$(jq -r '.image' <<<"${entry}")"
+            arch_repo="${image#ghcr.io/}"
+            arch_status="$(check_manifest_status "${arch_repo}" "${APP_VERSION}")"
+            if [[ "${arch_status}" == "200" ]]; then
+              echo "::warning::Per-arch GHCR tag ${arch_repo}:${APP_VERSION} already exists while final manifest is absent; preserving existing ${arch} image for controlled partial-publish recovery."
+              push_arch=false
+            else
+              echo "Per-arch GHCR tag ${arch_repo}:${APP_VERSION} is absent (404); will build and push ${arch}."
+              push_arch=true
+            fi
+            updated_matrix="$(jq -c --argjson e "${entry}" --argjson p "${push_arch}" '.include += [$e + {push_arch: $p}]' <<<"${updated_matrix}")"
+          done < <(jq -c '.include[]' <<<"${BASE_MATRIX}")
+
+          echo "matrix=${updated_matrix}" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.arch }} image
     needs: prepare
@@ -109,7 +214,7 @@ jobs:
             io.hass.name=${{ needs.prepare.outputs.name }}
             io.hass.description=${{ needs.prepare.outputs.description }}
             ${{ needs.prepare.outputs.url && format('io.hass.url={0}', needs.prepare.outputs.url) || '' }}
-          push: ${{ inputs.publish }}
+          push: ${{ inputs.publish && matrix.push_arch }}
           version: ${{ needs.prepare.outputs.version }}
 
   manifest:
@@ -131,3 +236,4 @@ jobs:
             ${{ needs.prepare.outputs.version }}
             latest
           registry-prefix: ${{ needs.prepare.outputs.registry_prefix }}
+          skip-existing: ${{ needs.prepare.outputs.version }}

@@ -1,10 +1,10 @@
-ARG UPSTREAM_IMAGE=ghcr.io/takitsu21/rustatio:2.20.1@sha256:e4e1a04c34d1868407d61df9dc314052e7092c2c8265a53f1f19eaa766a5605b
+ARG UPSTREAM_IMAGE=ghcr.io/takitsu21/rustatio:2.21.0@sha256:2d4b13d24c809dc16748c6b1d9619844cd31be1f9b9e63043cdc642422dc281e
 
 FROM ${UPSTREAM_IMAGE}
 
 ARG UPSTREAM_IMAGE
-ARG BUILD_ARCH
-ARG BUILD_VERSION
+ARG BUILD_ARCH=unknown
+ARG BUILD_VERSION=unknown
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl jq nginx \

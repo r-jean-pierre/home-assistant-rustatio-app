@@ -4,6 +4,7 @@ set -Eeuo pipefail
 # Capture Supervisor tokens in an unexported shell variable and remove exported
 # token variables before starting any child process (including nginx -t).
 SUPERVISOR_API_TOKEN="${SUPERVISOR_TOKEN:-${HASSIO_TOKEN:-}}"
+export -n SUPERVISOR_API_TOKEN
 unset SUPERVISOR_TOKEN HASSIO_TOKEN
 
 # Ingress, Supervisor discovery, and the health check use this internal port.
@@ -81,7 +82,7 @@ register_discovery() {
     fi
 
     local auth_header="Authorization: Bearer ${supervisor_token}"
-    local addon_info addon_slug discoveries existing_uuid payload response discovery_uuid
+    local addon_info addon_slug addon_host discoveries existing_uuid payload response discovery_uuid
 
     if ! addon_info="$(supervisor_curl http://supervisor/addons/self/info <<<"${auth_header}")"; then
         echo "[HA wrapper] WARNING: could not read app identity; skipping Home Assistant discovery."
@@ -107,9 +108,13 @@ register_discovery() {
     fi
 
     [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0
+    addon_host="$(jq -r '(.data.hostname // .hostname) | strings | select(length > 0)' <<<"${addon_info}" 2>/dev/null || true)"
+    if [ -z "${addon_host}" ]; then
+        addon_host="$(hostname)"
+    fi
     payload="$(
         jq -nc \
-            --arg host "$(hostname)" \
+            --arg host "${addon_host}" \
             '{service:"rustatio",config:{host:$host,port:8080}}'
     )"
 
@@ -139,25 +144,94 @@ RUSTATIO_API="http://127.0.0.1:8080"
 RESUME_FILE="/data/rustatio-resume.json"
 RUSTATIO_PID=""
 NGINX_PID=""
+NGINX_STARTED_AT=0
+NGINX_BACKOFF=0
+NGINX_NEXT_RETRY=0
 RUSTATIO_READY=0
 SHUTDOWN_REQUESTED=0
 WAIT_INTERRUPTED=0
 
 RUSTATIO_CURL_TIMEOUT=(--connect-timeout 2 --max-time 5)
 
+rustatio_curl() {
+    if [ -n "${AUTH_TOKEN:-}" ]; then
+        curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" --header @- "$@" <<<"Authorization: Bearer ${AUTH_TOKEN}"
+    else
+        curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" "$@"
+    fi
+}
+
+interruptible_sleep() {
+    local sleep_pid
+    sleep "$1" &
+    sleep_pid=$!
+    wait "${sleep_pid}" 2>/dev/null || true
+    if [ "${SHUTDOWN_REQUESTED}" -ne 0 ]; then
+        kill "${sleep_pid}" 2>/dev/null || true
+        wait "${sleep_pid}" 2>/dev/null || true
+    fi
+}
+
 start_nginx() {
-    nginx -g 'daemon off;' &
+    env -u AUTH_TOKEN nginx -g 'daemon off;' &
     NGINX_PID=$!
+    NGINX_STARTED_AT="${SECONDS}"
+}
+
+# Registered as the EXIT trap after Nginx starts.
+# shellcheck disable=SC2329
+stop_nginx() {
+    [ -n "${NGINX_PID}" ] || return 0
+    kill -0 "${NGINX_PID}" 2>/dev/null || return 0
+    kill -QUIT "${NGINX_PID}" 2>/dev/null || true
+    local waited=0
+    while [ "${waited}" -lt 30 ] && kill -0 "${NGINX_PID}" 2>/dev/null; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    if kill -0 "${NGINX_PID}" 2>/dev/null; then
+        kill -TERM "${NGINX_PID}" 2>/dev/null || true
+    fi
+    wait "${NGINX_PID}" 2>/dev/null || true
+    NGINX_PID=""
 }
 
 recover_nginx() {
-    if [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && ! kill -0 "${NGINX_PID}" 2>/dev/null; then
-        local status=0
-        wait "${NGINX_PID}" || status=$?
-        if [ "${SHUTDOWN_REQUESTED}" -eq 0 ]; then
-            echo "[HA wrapper] WARNING: Nginx exited with status ${status}; restarting Ingress proxy."
-            start_nginx
+    [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0
+
+    if [ -n "${NGINX_PID}" ] && kill -0 "${NGINX_PID}" 2>/dev/null; then
+        if [ "${NGINX_BACKOFF}" -gt 0 ] && [ $((SECONDS - NGINX_STARTED_AT)) -ge 30 ]; then
+            NGINX_BACKOFF=0
         fi
+        return 0
+    fi
+
+    if [ -n "${NGINX_PID}" ]; then
+        local status=0 uptime=0 delay=0
+        wait "${NGINX_PID}" || status=$?
+        NGINX_PID=""
+        uptime=$((SECONDS - NGINX_STARTED_AT))
+        [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || return 0
+        if [ "${uptime}" -ge 30 ]; then
+            NGINX_BACKOFF=0
+        fi
+        if [ "${NGINX_BACKOFF}" -eq 0 ]; then
+            NGINX_BACKOFF=2
+            NGINX_NEXT_RETRY="${SECONDS}"
+            echo "[HA wrapper] WARNING: Nginx exited with status ${status}; restarting Ingress proxy."
+        else
+            delay="${NGINX_BACKOFF}"
+            NGINX_NEXT_RETRY=$((SECONDS + delay))
+            NGINX_BACKOFF=$((NGINX_BACKOFF * 2))
+            if [ "${NGINX_BACKOFF}" -gt 30 ]; then
+                NGINX_BACKOFF=30
+            fi
+            echo "[HA wrapper] WARNING: Nginx exited with status ${status}; retrying Ingress proxy in ${delay}s."
+        fi
+    fi
+
+    if [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && [ "${SECONDS}" -ge "${NGINX_NEXT_RETRY}" ]; then
+        start_nginx
     fi
 }
 
@@ -166,7 +240,7 @@ wait_for_rustatio() {
 
     while [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && kill -0 "${RUSTATIO_PID}" 2>/dev/null; do
         recover_nginx
-        if curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" "${RUSTATIO_API}/api/instances/summary" >/dev/null 2>&1; then
+        if rustatio_curl "${RUSTATIO_API}/api/instances/summary" >/dev/null 2>&1; then
             return 0
         fi
         attempts=$((attempts + 1))
@@ -175,7 +249,7 @@ wait_for_rustatio() {
             echo "[HA wrapper] WARNING: Rustatio API is still unavailable; retrying every ${delay}s."
         fi
         [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || break
-        sleep "${delay}"
+        interruptible_sleep "${delay}"
     done
 
     return 1
@@ -240,7 +314,7 @@ save_running_instances() {
 
     tmp_file="${RESUME_FILE}.tmp"
 
-    if ! response="$(curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" "${RUSTATIO_API}/api/instances/summary" 2>/dev/null)"; then
+    if ! response="$(rustatio_curl "${RUSTATIO_API}/api/instances/summary" 2>/dev/null)"; then
         echo "[HA wrapper] WARNING: could not query Rustatio before shutdown; resume state was not updated."
         return 0
     fi
@@ -283,6 +357,7 @@ save_running_instances() {
         return 0
     fi
 
+    chmod 600 "${tmp_file}" 2>/dev/null || true
     if ! mv "${tmp_file}" "${RESUME_FILE}"; then
         echo "[HA wrapper] WARNING: could not update the resume file." >&2
         rm -f "${tmp_file}"
@@ -314,7 +389,7 @@ restore_running_instances() {
 
     payload="$(jq -c '{ids: .}' "${RESUME_FILE}")"
 
-    if response="$(curl -fsS "${RUSTATIO_CURL_TIMEOUT[@]}" \
+    if response="$(rustatio_curl \
         -H "Content-Type: application/json" \
         -X POST \
         -d "${payload}" \
@@ -363,7 +438,7 @@ register_discovery
 
 echo "[HA wrapper] Starting Nginx Ingress proxy..."
 start_nginx
-trap 'kill -QUIT "${NGINX_PID}" 2>/dev/null || true' EXIT
+trap stop_nginx EXIT
 [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
 
 echo "[HA wrapper] Starting upstream Rustatio..."
@@ -385,10 +460,10 @@ elif wait_for_rustatio && [ "${SHUTDOWN_REQUESTED}" -eq 0 ]; then
 fi
 
 # Keep Rustatio running while restarting a failed proxy. Repeated launch
-# failures are retried at this interval, without spinning or restarting Rustatio.
+# failures back off progressively without restarting Rustatio.
 while [ "${SHUTDOWN_REQUESTED}" -eq 0 ] && kill -0 "${RUSTATIO_PID}" 2>/dev/null; do
     recover_nginx
-    sleep 2
+    interruptible_sleep 2
 done
 
 set +e

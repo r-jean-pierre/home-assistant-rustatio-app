@@ -8,7 +8,7 @@ on:
     branches:
       - main
   schedule:
-    - cron: "0 0 * * *"
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -26,6 +26,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Nginx for Ingress proxy tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nginx
+
       - name: Check and test the wrapper
         run: |
           bash -n rustatio/ha-entrypoint.sh
@@ -33,6 +38,15 @@ jobs:
           shellcheck rustatio/ha-entrypoint.sh tests/*.sh
           bash tests/selective-resume.sh
           bash tests/watch-discovery.sh
+          bash tests/ingress-proxy.sh
+          app_version="$(awk '/^version:/ { gsub(/["'\'']/, "", $2); print $2; exit }' rustatio/config.yaml)"
+          upstream_ver="$(sed -n 's|^ARG UPSTREAM_IMAGE=ghcr\.io/takitsu21/rustatio:\([^@]*\)@sha256:[0-9a-f]\{64\}$|\1|p' rustatio/Dockerfile)"
+          test -n "${app_version}" && test -n "${upstream_ver}"
+          grep -Fq "## ${app_version}" rustatio/CHANGELOG.md
+          grep -Fq "App ${app_version}" README.md
+          grep -Fq "App ${app_version}" rustatio/README.md
+          grep -Fq "App \`${app_version}\`" rustatio/DOCS.md
+          grep -Fq "ghcr.io/takitsu21/rustatio:${upstream_ver}" NOTICE.md
 
   find:
     name: Find apps

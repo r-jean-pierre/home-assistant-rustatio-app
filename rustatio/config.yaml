@@ -1,5 +1,5 @@
 name: Rustatio
-version: "1.0.8"
+version: "1.0.9"
 slug: rustatio
 description: Run Rustatio in Home Assistant with Ingress and read-only watch-folder
   access
@@ -23,7 +23,7 @@ map:
   path: /ha_share
 environment:
   PORT: '8080'
-  RUST_LOG: rustatio_server=info,rustatio_core=info,rustatio_watch=info,rustatio_watch::engine=error,tower_http=error,hyper=warn,reqwest=warn
+  RUST_LOG: rustatio_server=info,rustatio_core=info,rustatio_core::logger::native=warn,rustatio_watch=info,rustatio_watch::engine=error,tower_http=error,hyper=warn,reqwest=warn
   PUID: '0'
   PGID: '0'
 options:

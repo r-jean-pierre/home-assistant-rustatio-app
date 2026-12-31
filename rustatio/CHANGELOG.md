@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.0.9
+
+- Update the pinned multi-architecture Rustatio image from `2.20.1` to `2.21.0`
+  (digest-pinned for `linux/amd64` and `linux/arm64`). Upstream changes include
+  stopping torrents rejected by trackers (which stay stopped on selective
+  restart), an activity-log view, and updated instance/settings UIs.
+- Mitigate tracker passkey exposure in container `INFO` logs by setting
+  `rustatio_core::logger::native=warn` in `RUST_LOG`, suppressing raw announce
+  and scrape URLs at `INFO` while retaining `WARN`/`ERROR` tracker diagnostics
+  and `rustatio_server`/`rustatio_watch` `INFO` logs.
+- Support Home Assistant 2026.12's standard `X-Forwarded-Prefix` Ingress header
+  with automatic fallback to `X-Ingress-Path` (HA 2026.01–2026.11), strict
+  prefix validation, backend header stripping, WebSocket upgrade mapping, and
+  extended `fetch(URL | Request)` / `EventSource(URL)` Ingress rewriting.
+- Harden the wrapper lifecycle: `export -n SUPERVISOR_API_TOKEN` at startup,
+  prefer Supervisor `.data.hostname` for discovery with `$(hostname)` fallback,
+  `interruptible_sleep` for responsive `SIGTERM`/`SIGINT`, bounded graceful
+  Nginx shutdown (`SIGQUIT` + `wait`), progressive Nginx crash-recovery backoff
+  (reset after 30 s uptime), `chmod 600` on resume snapshots, and optional
+  `AUTH_TOKEN` bearer forwarding via stdin for internal wrapper API calls while
+  keeping `AUTH_TOKEN` out of Nginx's environment.
+- Add a GHCR tag immutability guard in CI to prevent accidentally overwriting
+  already-published versioned images while keeping `latest` movable and partial
+  publications recoverable.
+- Add automated Ingress proxy + JS shim tests (`tests/ingress-proxy.sh`), a
+  real-container CI smoke test (`tests/container-smoke.sh`), version metadata
+  consistency checks, default `Dockerfile` `BUILD_ARCH`/`BUILD_VERSION` args,
+  and `.github/dependabot.yml`.
+
 ## 1.0.8
 
 - Capture `SUPERVISOR_TOKEN` / `HASSIO_TOKEN` in an unexported shell variable

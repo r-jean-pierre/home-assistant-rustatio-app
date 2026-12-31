@@ -104,9 +104,12 @@ Rustatio application state remains writable and persistent under `/data`.
 
 Ingress is the preferred access method.
 
-The App starts an internal Nginx proxy on port `8099`. It preserves Rustatio's relative asset URLs and adapts
-`fetch()` calls and `EventSource` calls to Home
-Assistant's dynamic Ingress prefix.
+The App starts an internal Nginx proxy on port `8099`. It reads Home Assistant's
+standard `X-Forwarded-Prefix` header (falling back to `X-Ingress-Path` on older
+Home Assistant releases), strips prefix headers before forwarding to Rustatio,
+preserves Rustatio's relative `./assets/` URLs, and adapts `fetch()` (`string`,
+`URL`, and `Request`) and `EventSource` calls to Home Assistant's dynamic
+Ingress prefix.
 
 Only the Home Assistant Ingress gateway is allowed to connect to the Nginx
 Ingress listener.
@@ -133,10 +136,10 @@ http://HOME_ASSISTANT_IP:8080
 Direct access bypasses Home Assistant Ingress authentication. Use Rustatio's own
 authentication if you expose this port on a network you do not fully trust.
 
-When Rustatio's `AUTH_TOKEN` is set, the wrapper's unauthenticated readiness,
-save and restore requests cannot access the API. Selective restart is then
-unavailable, even when the public `/health` endpoint reports that the server
-is running.
+When Rustatio's `AUTH_TOKEN` is set in the container environment, the wrapper
+forwards it internally via stdin headers for readiness, save and restore API
+calls while keeping it out of Nginx's environment and process command lines.
+The public `/health` endpoint remains accessible without authentication.
 
 Do not expose the direct Rustatio port to the public Internet.
 
@@ -193,6 +196,13 @@ Startup logs identify:
 
 Genuine tracker errors and Rustatio authentication warnings remain visible.
 
+`rustatio_core::logger::native=warn` is set in `RUST_LOG` to suppress upstream
+`INFO` announce/scrape messages that include raw tracker URLs (and passkeys),
+while preserving `WARN`/`ERROR` tracker diagnostics as well as `rustatio_server`
+and `rustatio_watch` `INFO` logs. Network-level `WARN`/`ERROR` messages from
+upstream HTTP requests can still contain tracker URLs, so always treat raw logs
+as sensitive and redact tracker URLs before sharing them.
+
 Repeated watch-folder duplicate warnings and low-value HTTP tracing noise are
 suppressed through the configured Rust log filter.
 
@@ -215,7 +225,8 @@ During a normal Supervisor stop/restart, the wrapper queries
 `/api/instances/summary` and saves only instance IDs in state `running` or
 `starting` to `/data/rustatio-resume.json`. On the next start, once the Rustatio
 API is ready, it attempts to restart those IDs with `/api/grid/start`.
-Instances that were already stopped are **not** deliberately restarted.
+Instances that were already stopped — including torrents stopped by Rustatio
+because a tracker rejected them — are **not** deliberately restarted.
 
 The wrapper uses a 2-second connection timeout and a 5-second total timeout
 on its readiness, save and restore API requests, so an unresponsive request
@@ -291,4 +302,4 @@ https://github.com/takitsu21/rustatio
 This App is an independent Home Assistant wrapper maintained by
 `r-jean-pierre`.
 
-App `1.0.8` uses Rustatio `2.20.1`.
+App `1.0.9` uses Rustatio `2.21.0`.

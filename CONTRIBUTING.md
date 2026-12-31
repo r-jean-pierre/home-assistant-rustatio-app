@@ -76,6 +76,7 @@ for script in tests/*.sh; do bash -n "$script" || exit; done
 shellcheck rustatio/ha-entrypoint.sh tests/*.sh
 bash tests/selective-resume.sh
 bash tests/watch-discovery.sh
+bash tests/ingress-proxy.sh
 git diff --check
 ```
 

@@ -32,7 +32,7 @@ fi
 
 case "/${WATCH_RELATIVE}/" in
     *"/../"*|*"/./"*)
-        echo "[HA wrapper] ERROR: watch_folder may not contain '.' or '..' path segments."
+        echo "[HA wrapper] ERROR: watch_folder may not contain '.' or '..' path segments." >&2
         exit 1
         ;;
 esac
@@ -68,8 +68,8 @@ supervisor_curl() {
 }
 
 register_discovery() {
-    local supervisor_token="${SUPERVISOR_TOKEN:-}"
-    unset SUPERVISOR_TOKEN
+    local supervisor_token="${SUPERVISOR_TOKEN:-${HASSIO_TOKEN:-}}"
+    unset SUPERVISOR_TOKEN HASSIO_TOKEN
     if [ -z "${supervisor_token}" ]; then
         echo "[HA wrapper] WARNING: SUPERVISOR_TOKEN is unavailable; skipping Home Assistant discovery."
         return 0
@@ -176,6 +176,22 @@ wait_for_rustatio() {
     return 1
 }
 
+is_valid_resume_file() {
+    jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "string"))' "$1" >/dev/null 2>&1
+}
+
+quarantine_invalid_resume_file() {
+    local file="$1"
+    local quarantine_file="${RESUME_FILE}.invalid"
+
+    if mv "${file}" "${quarantine_file}" 2>/dev/null; then
+        echo "[HA wrapper] WARNING: invalid resume file moved to ${quarantine_file}." >&2
+        return 0
+    fi
+    echo "[HA wrapper] WARNING: invalid resume file could not be moved; leaving it untouched." >&2
+    return 1
+}
+
 # Called by shutdown_handler when Bash dispatches TERM or INT.
 # shellcheck disable=SC2329
 save_running_instances() {
@@ -188,12 +204,17 @@ save_running_instances() {
         return 0
     fi
 
+    if [ "${pending_file}" != "/dev/null" ] && [ -f "${pending_file}" ] && ! is_valid_resume_file "${pending_file}"; then
+        quarantine_invalid_resume_file "${pending_file}" || true
+        pending_file="/dev/null"
+    fi
+
     if ! jq -se --slurpfile pending "${pending_file}" '
         select(length == 1) | .[0]
         | select(.success == true and (.data | type == "array"))
         | [.data[] | select(.state == "running" or .state == "starting") | .id]
         | if ($pending | length) == 0 then .
-          elif ($pending | length) == 1 and ($pending[0] | type == "array")
+          elif ($pending | length) == 1 and ($pending[0] | type == "array" and all(.[]; type == "string"))
           then (. + $pending[0]) | unique
           else error("invalid pending resume file") end
     ' <<<"${response}" >"${tmp_file}"; then
@@ -215,8 +236,8 @@ restore_running_instances() {
 
     [ -f "${RESUME_FILE}" ] || return 0
 
-    if ! jq -e 'type == "array"' "${RESUME_FILE}" >/dev/null 2>&1; then
-        echo "[HA wrapper] WARNING: invalid resume file; leaving it untouched."
+    if ! is_valid_resume_file "${RESUME_FILE}"; then
+        quarantine_invalid_resume_file "${RESUME_FILE}" || true
         return 0
     fi
 
@@ -269,11 +290,11 @@ shutdown_handler() {
 
 trap shutdown_handler TERM INT
 
-register_discovery
-[ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
-
 echo "[HA wrapper] Checking Nginx Ingress configuration..."
 nginx -t
+[ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
+
+register_discovery
 [ "${SHUTDOWN_REQUESTED}" -eq 0 ] || exit 0
 
 echo "[HA wrapper] Starting Nginx Ingress proxy..."

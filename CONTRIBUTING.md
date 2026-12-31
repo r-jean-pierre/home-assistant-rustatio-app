@@ -72,6 +72,10 @@ From the repository root, run these basic checks:
 
 ```bash
 bash -n rustatio/ha-entrypoint.sh
+for script in tests/*.sh; do bash -n "$script" || exit; done
+shellcheck rustatio/ha-entrypoint.sh tests/*.sh
+bash tests/selective-resume.sh
+bash tests/watch-discovery.sh
 git diff --check
 ```
 

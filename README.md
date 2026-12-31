@@ -2,7 +2,7 @@
 
 Home Assistant App repository for [Rustatio](https://github.com/takitsu21/rustatio).
 
-**App 1.0.7 · Rustatio 2.20.1** — Home Assistant Ingress, read-only torrent
+**App 1.0.8 · Rustatio 2.20.1** — Home Assistant Ingress, read-only torrent
 watch folder, persistent state and selective restart of previously running
 torrents.
 
@@ -54,6 +54,7 @@ be configured manually. See `rustatio/DOCS.md` for details.
 │   └── lint.yaml
 ├── rustatio/
 │   ├── translations/
+│   ├── .dockerignore
 │   ├── apparmor.txt
 │   ├── CHANGELOG.md
 │   ├── config.yaml
@@ -64,9 +65,15 @@ be configured manually. See `rustatio/DOCS.md` for details.
 │   ├── ingress-nginx.conf
 │   ├── logo.png
 │   └── README.md
+├── tests/
+│   ├── selective-resume.sh
+│   └── watch-discovery.sh
+├── CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
 ├── LICENSE
 ├── NOTICE.md
-└── repository.yaml
+├── repository.yaml
+└── SECURITY.md
 ```
 
 ## Publishing
@@ -89,4 +96,6 @@ This repository does not modify Rustatio source code. The wrapper image is based
 on the pinned upstream Rustatio container and adds only Home Assistant-specific
 Ingress, storage, discovery and presentation layers.
 
-See `rustatio/DOCS.md` for user documentation.
+See `rustatio/DOCS.md` for user documentation, [CONTRIBUTING.md](CONTRIBUTING.md)
+for contribution guidelines and [SECURITY.md](SECURITY.md) for vulnerability
+reporting.

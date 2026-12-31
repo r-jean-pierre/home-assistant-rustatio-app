@@ -29,12 +29,13 @@ watch_case() {
     if [[ $# == 3 ]]; then
         printf '%s' "$3" > "$TEST_ROOT/options.json"
     fi
-    if bash "$TEST_ROOT/watch.sh" >"$TEST_ROOT/watch.log" 2>&1; then
+    if bash "$TEST_ROOT/watch.sh" >"$TEST_ROOT/watch.out" 2>"$TEST_ROOT/watch.err"; then
         [[ -n "$expected" && "$(readlink "$link")" == "$TEST_ROOT/ha_share/$expected" ]] ||
             fail "$name: unexpected watch link"
     else
         [[ -z "$expected" && ! -L "$link" ]] || fail "$name: unexpected startup failure"
-        grep -Fq '[HA wrapper] ERROR:' "$TEST_ROOT/watch.log" || fail "$name: missing validation error"
+        grep -Fq '[HA wrapper] ERROR:' "$TEST_ROOT/watch.err" || fail "$name: missing validation error on stderr"
+        [[ ! -s "$TEST_ROOT/watch.out" ]] || fail "$name: unexpected validation output on stdout"
     fi
 }
 
@@ -63,6 +64,8 @@ source <(sed -n '/^supervisor_curl() {/,/^RUSTATIO_API=/{ /^RUSTATIO_API=/!p; }'
 # shellcheck disable=SC2034
 SHUTDOWN_REQUESTED=0
 test_token='synthetic-supervisor-token'
+test_hassio_token='synthetic-hassio-token'
+expected_token="$test_token"
 calls="$TEST_ROOT/calls"
 captured_payload="$TEST_ROOT/payload"
 
@@ -74,11 +77,11 @@ hostname() { printf '%s\n' synthetic-host; }
 curl() {
     local header arg
     for arg in "$@"; do
-        [[ "$arg" != *"$test_token"* ]] || { touch "$TEST_ROOT/leak"; return 1; }
+        [[ "$arg" != *"$test_token"* && "$arg" != *"$test_hassio_token"* ]] || { touch "$TEST_ROOT/leak"; return 1; }
     done
-    [[ ! -v SUPERVISOR_TOKEN ]] || { touch "$TEST_ROOT/leak"; return 1; }
+    [[ ! -v SUPERVISOR_TOKEN && ! -v HASSIO_TOKEN ]] || { touch "$TEST_ROOT/leak"; return 1; }
     IFS= read -r header
-    [[ "$header" == "Authorization: Bearer $test_token" ]] || { touch "$TEST_ROOT/bad-header"; return 1; }
+    [[ "$header" == "Authorization: Bearer $expected_token" ]] || { touch "$TEST_ROOT/bad-header"; return 1; }
     case "${!#}" in
         */addons/self/info)
             echo info >> "$calls"
@@ -114,19 +117,31 @@ curl() {
 discovery_case() {
     local scenario="$1" expected_calls="$2" message="$3"
     : > "$calls"
+    expected_token="$test_token"
     export SUPERVISOR_TOKEN="$test_token"
-    if [[ "$scenario" == missing-token ]]; then unset SUPERVISOR_TOKEN; fi
+    export HASSIO_TOKEN="$test_hassio_token"
+    if [[ "$scenario" == missing-token ]]; then
+        unset SUPERVISOR_TOKEN HASSIO_TOKEN
+    elif [[ "$scenario" == hassio-only ]]; then
+        unset SUPERVISOR_TOKEN
+        expected_token="$test_hassio_token"
+    fi
     register_discovery > "$TEST_ROOT/discovery.log" 2>&1
     [[ "$(paste -sd ' ' "$calls")" == "$expected_calls" ]] || fail "$scenario: unexpected requests"
     grep -Fq "$message" "$TEST_ROOT/discovery.log" || fail "$scenario: missing status message"
-    [[ ! -v SUPERVISOR_TOKEN && ! -e "$TEST_ROOT/leak" && ! -e "$TEST_ROOT/bad-header" &&
-        ! -e "$TEST_ROOT/unexpected-call" ]] || fail "$scenario: invalid request or token handling"
-    if grep -Fq "$test_token" "$TEST_ROOT/discovery.log"; then fail "$scenario: token in logs"; fi
+    [[ ! -v SUPERVISOR_TOKEN && ! -v HASSIO_TOKEN && ! -e "$TEST_ROOT/leak" &&
+        ! -e "$TEST_ROOT/bad-header" && ! -e "$TEST_ROOT/unexpected-call" ]] ||
+        fail "$scenario: invalid request or token handling"
+    if grep -Fq "$test_token" "$TEST_ROOT/discovery.log" ||
+        grep -Fq "$test_hassio_token" "$TEST_ROOT/discovery.log"; then
+        fail "$scenario: token in logs"
+    fi
 }
 
 discovery_case existing 'info list' 'already registered (existing)'
 discovery_case existing 'info list' 'already registered (existing)'
 discovery_case missing-token '' 'SUPERVISOR_TOKEN is unavailable'
+discovery_case hassio-only 'info list post' 'Registered Home Assistant discovery (registered)'
 discovery_case invalid-identity info 'did not return the app slug'
 discovery_case unavailable info 'could not read app identity'
 discovery_case new 'info list post' 'Registered Home Assistant discovery (registered)'
@@ -134,4 +149,11 @@ jq -e '. == {service:"rustatio",config:{host:"synthetic-host",port:8080}}' "$cap
 discovery_case invalid-post 'info list post' 'invalid Supervisor discovery response'
 # Current behavior under an invalid list: registration is attempted anyway.
 discovery_case invalid-list 'info list post' 'Registered Home Assistant discovery (registered)'
+
+# Verify Nginx configuration is validated before Supervisor discovery runs.
+nginx_test_line="$(grep -n '^nginx -t$' "$wrapper" | cut -d: -f1)"
+discovery_call_line="$(grep -n '^register_discovery$' "$wrapper" | cut -d: -f1)"
+[[ -n "$nginx_test_line" && -n "$discovery_call_line" && "$nginx_test_line" -lt "$discovery_call_line" ]] ||
+    fail 'startup order: expected nginx -t before register_discovery'
+
 echo 'Watch-folder and Supervisor discovery tests passed.'

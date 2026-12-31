@@ -18,6 +18,7 @@ printf '0\n' > "${attempts_file}"
 ready_after=60
 ack=false
 summary='{"success":true,"data":[]}'
+summary_fail=0
 alive=1
 
 # The extracted wrapper calls these mocks indirectly.
@@ -58,6 +59,7 @@ curl() {
             count=$((count + 1))
             echo "${count}" > "${attempts_file}"
             (( count > ready_after )) || return 22
+            [[ "${summary_fail}" == 0 ]] || return 22
             printf '%s\n' "${summary}"
             ;;
         */api/grid/start)
@@ -103,6 +105,51 @@ jq -e '.ids | sort == ["new","overlap","pending"]' "${post_file}" >/dev/null
 summary='{"success":true,"data":[]}'
 shutdown_handler
 jq -e '. == []' "${RESUME_FILE}" >/dev/null
+
+# Corrupted resume file at startup is quarantined and does not block future saves.
+rm -f "${post_file}" "${RESUME_FILE}.invalid"
+printf '{corrupt\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+restore_running_instances 2>/dev/null
+[[ ! -e "${RESUME_FILE}" && ! -e "${post_file}" ]]
+[[ "$(cat "${RESUME_FILE}.invalid")" == '{corrupt' ]]
+summary='{"success":true,"data":[{"id":"recovered","state":"running"}]}'
+shutdown_handler
+jq -e '. == ["recovered"]' "${RESUME_FILE}" >/dev/null
+
+# Schema-invalid resume file (non-string elements) is also quarantined at startup.
+rm -f "${post_file}" "${RESUME_FILE}.invalid"
+printf '[123]\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+restore_running_instances 2>/dev/null
+[[ ! -e "${RESUME_FILE}" && ! -e "${post_file}" ]]
+[[ "$(cat "${RESUME_FILE}.invalid")" == '[123]' ]]
+
+# Corrupted resume file present at shutdown is quarantined so fresh state is still saved.
+rm -f "${RESUME_FILE}.invalid"
+printf 'not-json\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+summary='{"success":true,"data":[{"id":"live-after-corrupt","state":"running"}]}'
+shutdown_handler 2>/dev/null
+[[ "$(cat "${RESUME_FILE}.invalid")" == 'not-json' ]]
+jq -e '. == ["live-after-corrupt"]' "${RESUME_FILE}" >/dev/null
+
+# A valid resume file is preserved if Rustatio cannot be queried or returns invalid JSON.
+printf '["keep-me"]\n' > "${RESUME_FILE}"
+SHUTDOWN_REQUESTED=0
+alive=1
+summary_fail=1
+shutdown_handler
+jq -e '. == ["keep-me"]' "${RESUME_FILE}" >/dev/null
+SHUTDOWN_REQUESTED=0
+alive=1
+summary_fail=0
+summary='{'
+shutdown_handler
+jq -e '. == ["keep-me"]' "${RESUME_FILE}" >/dev/null
 
 # Neither shutdown nor an exited server should trigger further probes.
 previous_count="$(cat "${attempts_file}")"

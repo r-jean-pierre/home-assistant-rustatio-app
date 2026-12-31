@@ -20,15 +20,17 @@ RUN nginx -t \
 
 LABEL \
   io.hass.name="Rustatio" \
-  io.hass.description="Rustatio for Home Assistant with Ingress" \
+  io.hass.description="Run Rustatio in Home Assistant with Ingress and read-only watch-folder access" \
   io.hass.type="app" \
   io.hass.version="${BUILD_VERSION}" \
   io.hass.arch="${BUILD_ARCH}" \
-  org.opencontainers.image.source="https://github.com/r-jean-pierre/home-assistant-rustatio-app"
+  io.hass.url="https://github.com/r-jean-pierre/home-assistant-rustatio-app" \
+  org.opencontainers.image.source="https://github.com/r-jean-pierre/home-assistant-rustatio-app" \
+  org.opencontainers.image.licenses="MIT"
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
   CMD test -s /run/nginx.pid && kill -0 "$(cat /run/nginx.pid)" \
-    && curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1
+    && curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8080/health >/dev/null || exit 1
 
 ENTRYPOINT ["/ha-entrypoint.sh"]
 CMD ["/app/rustatio-server"]

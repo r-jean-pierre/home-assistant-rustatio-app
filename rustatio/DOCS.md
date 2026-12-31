@@ -225,38 +225,13 @@ After 60 unsuccessful readiness checks, the wrapper waits five seconds between
 requests until the API responds, Rustatio exits or shutdown begins. If the API
 rejects a restart, the next normal shutdown saves the pending IDs together
 with currently active IDs. After acknowledgement, the wrapper removes the
-resume file. Rustatio starts the requested instances in the background.
+resume file. Rustatio starts the requested instances in the background. If
+`/data/rustatio-resume.json` is corrupted or has an invalid schema, the wrapper
+moves it to `/data/rustatio-resume.json.invalid` so subsequent shutdowns can
+save a fresh resume state without losing the corrupted file for inspection.
 
 An abrupt stop such as a power failure or a forced kill can skip the shutdown
 snapshot. The next startup may have no fresh list of instances to resume.
-
-Previous validation: selective restart was tested in Docker and the maintainer
-also confirmed Ingress, torrent persistence and selective restart after the
-production update to App 1.0.2 / Rustatio 2.13.0.
-
-### App 1.0.3 / Rustatio 2.14.1 validation
-
-On October 26, 2026, an isolated local copy was built from the candidate sources
-and tested on the maintainer's Home Assistant installation:
-
-- Supervisor installation, startup, clean stop and subsequent startup succeeded.
-- Startup logs confirmed Rustatio 2.14.1, a valid Nginx configuration and the
-  expected isolated watch-folder path.
-- The direct summary API returned an empty instance list before and after restart.
-- The direct SSE endpoint returned HTTP 200, `text/event-stream` and an initial
-  empty `summaries` snapshot before and after restart.
-- The maintainer confirmed version 2.14.1 through authenticated Ingress, working
-  themes, page reload and a usable interface in two simultaneous browser tabs.
-- Tests of the wrapper functions with a simulated API passed selective
-  running/starting selection and resume-file preservation on errors.
-
-These checks used an empty watch folder. They do not validate real torrent
-persistence or selective resume on this candidate. Live instance/log events
-through Ingress were not separately verified. The test copy omitted discovery
-permission, so it does not validate production discovery. The read-only mount
-declaration was checked; an actual write-denial test was not performed.
-This local build does not establish validation of both supported architectures.
-The production App was left unchanged.
 
 ## Troubleshooting
 
@@ -314,4 +289,4 @@ https://github.com/takitsu21/rustatio
 This App is an independent Home Assistant wrapper maintained by
 `r-jean-pierre`.
 
-App `1.0.7` uses Rustatio `2.20.1`.
+App `1.0.8` uses Rustatio `2.20.1`.

@@ -261,6 +261,25 @@ function makeEnv(pathname) {
 
   new window.EventSource('https://external.example/api/stream');
   assert.equal(esCalls.at(-1).url, 'https://external.example/api/stream');
+
+  // Already-prefixed Ingress URLs must NEVER be double-prefixed.
+  window.fetch('/api/hassio_ingress/tok_123/api/instances/summary?a=1');
+  assert.equal(fetchCalls.at(-1).input, '/api/hassio_ingress/tok_123/api/instances/summary?a=1');
+
+  window.fetch('/api/hassio_ingress/other_tok/api/instances/summary');
+  assert.equal(fetchCalls.at(-1).input, '/api/hassio_ingress/other_tok/api/instances/summary');
+
+  window.fetch(new URL('https://ha.local/api/hassio_ingress/tok_123/api/watch/status?x=2#f'));
+  assert.equal(fetchCalls.at(-1).input.href, 'https://ha.local/api/hassio_ingress/tok_123/api/watch/status?x=2#f');
+
+  window.fetch(new Request('https://ha.local/api/hassio_ingress/tok_123/api/grid/start', { method: 'POST' }));
+  assert.equal(fetchCalls.at(-1).input.url, 'https://ha.local/api/hassio_ingress/tok_123/api/grid/start');
+
+  new window.EventSource('/api/hassio_ingress/tok_123/api/stream?token=synthetic');
+  assert.equal(esCalls.at(-1).url, '/api/hassio_ingress/tok_123/api/stream?token=synthetic');
+
+  new window.EventSource(new URL('https://ha.local/api/hassio_ingress/tok_123/api/stream?token=synthetic'));
+  assert.equal(esCalls.at(-1).url, 'https://ha.local/api/hassio_ingress/tok_123/api/stream?token=synthetic');
 }
 
 // Non-Ingress context (direct LAN access): shim is a complete no-op

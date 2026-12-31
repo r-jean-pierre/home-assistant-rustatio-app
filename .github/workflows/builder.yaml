@@ -73,23 +73,6 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-  build-app:
-    name: Build ${{ matrix.app }}
-    needs: init
-    if: needs.init.outputs.changed == 'true'
-    permissions:
-      contents: read
-      id-token: write
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        app: ${{ fromJSON(needs.init.outputs.changed_apps) }}
-    uses: ./.github/workflows/build-app.yaml
-    with:
-      app: ${{ matrix.app }}
-      publish: ${{ github.event_name == 'push' }}
-
   smoke-test:
     name: Smoke test container
     needs: init
@@ -114,3 +97,20 @@ jobs:
 
       - name: Run container smoke tests
         run: bash tests/container-smoke.sh rustatio-smoke:test
+
+  build-app:
+    name: Build ${{ matrix.app }}
+    needs: [init, smoke-test]
+    if: needs.init.outputs.changed == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.init.outputs.changed_apps) }}
+    uses: ./.github/workflows/build-app.yaml
+    with:
+      app: ${{ matrix.app }}
+      publish: ${{ github.event_name == 'push' }}

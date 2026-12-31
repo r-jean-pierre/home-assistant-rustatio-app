@@ -248,13 +248,17 @@ for _ in $(seq 1 20); do
 done
 [[ "${states_ok}" == 1 ]] || fail "expected alpha=running, beta=stopped, gamma=stopped (rejected)"
 
-# 5. Verify passkey INFO leak mitigation: synthetic passkeys must NOT appear in container logs.
+# 5. Verify passkey INFO leak mitigation: synthetic passkeys must NOT appear in container logs,
+# while useful server INFO logs and tracker rejection WARN/ERROR diagnostics remain visible.
 app_logs="$(docker logs "${APP_CONT}" 2>&1)"
 if grep -Fq 'SYNTHETIC_PASSKEY_' <<<"${app_logs}"; then
     fail "synthetic passkey appeared in container logs under configured RUST_LOG"
 fi
 if grep -Fq 'Announcing to tracker:' <<<"${app_logs}" || grep -Fq 'Scraping tracker:' <<<"${app_logs}"; then
     fail "INFO announce/scrape tracker URL log was not suppressed by RUST_LOG"
+fi
+if ! grep -Fq 'Stopping faker because tracker issue requires attention' <<<"${app_logs}"; then
+    fail "expected WARN diagnostic for tracker-rejected torrent was missing from logs"
 fi
 
 # 6. Verify Nginx auto-recovery via nginx -s quit without restarting Rustatio.

@@ -158,29 +158,32 @@ mount_opts="$(docker exec "${APP_CONT}" awk '$2 == "/ha_share" { print $4 }' /pr
 [[ "$(docker exec "${APP_CONT}" readlink /torrents)" == "/ha_share/torrents" ]] || fail "unexpected /torrents symlink"
 docker exec "${APP_CONT}" test ! -e /__ha_readonly_watch_check_skip__ || fail "watch check skip directory was created"
 
-# 2. Zero Supervisor tokens in nginx or rustatio-server environments.
+# 2. Zero Supervisor tokens in nginx master and rustatio-server environments.
+# Note: nginx worker processes drop privileges (dumpable=0), so /proc/<worker>/environ
+# requires CAP_SYS_PTRACE (intentionally dropped in containers); workers inherit only
+# the nginx master's environment, which is directly verified here.
 env_check="$(docker exec "${APP_CONT}" sh -c '
     n=0; r=0; leaked=""
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ "$pid" = "1" ] && continue
-        [ -r "$p/comm" ] && [ -r "$p/environ" ] || continue
+        [ -r "$p/comm" ] || continue
         comm="$(cat "$p/comm" 2>/dev/null || true)"
         case "$comm" in
             nginx|rustatio-server)
-                raw="$(tr "\0" "\n" < "$p/environ" 2>/dev/null || true)"
+                raw="$({ tr "\0" "\n" < "$p/environ"; } 2>/dev/null || true)"
                 [ -n "$raw" ] || continue
-                [ "$comm" = "nginx" ] && n=$((n + 1))
-                [ "$comm" = "rustatio-server" ] && r=$((r + 1))
+                if [ "$comm" = "nginx" ]; then n=$((n + 1)); fi
+                if [ "$comm" = "rustatio-server" ]; then r=$((r + 1)); fi
                 hits="$(printf "%s\n" "$raw" | cut -d= -f1 | grep -Ex "(SUPERVISOR_TOKEN|HASSIO_TOKEN|SUPERVISOR_API_TOKEN)" || true)"
-                [ -z "$hits" ] || leaked="${leaked}${comm}:${hits} "
+                if [ -n "$hits" ]; then leaked="${leaked}${comm}:${hits} "; fi
                 ;;
         esac
     done
     printf "n=%d r=%d leaked=%s\n" "$n" "$r" "$leaked"
 ')"
 [[ "${env_check}" == *"leaked="* && "${env_check##*leaked=}" == "" ]] || fail "token leaked in child env: ${env_check}"
-[[ "${env_check}" != *"n=0 "* && "${env_check}" != *"r=0 "* ]] || fail "missing nginx or rustatio-server process: ${env_check}"
+[[ "${env_check}" != *"n=0 "* && "${env_check}" != *"r=0 "* ]] || fail "missing readable nginx or rustatio-server environ: ${env_check}"
 
 # 3. Wait for all 3 synthetic torrents to be loaded by watch folder & validate HACS 1.1.2 contract.
 loaded=0
@@ -255,7 +258,7 @@ if grep -Fq 'Announcing to tracker:' <<<"${app_logs}" || grep -Fq 'Scraping trac
 fi
 
 # 6. Verify Nginx auto-recovery via nginx -s quit without restarting Rustatio.
-rust_pid_1="$(docker exec "${APP_CONT}" sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "rustatio-server" ] && printf "%s\n" "${p#/proc/}"; done' | head -n1)"
+rust_pid_1="$(docker exec "${APP_CONT}" sh -c 'for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null || true)" = "rustatio-server" ]; then printf "%s\n" "${p#/proc/}"; break; fi; done')"
 nginx_pid_1="$(docker exec "${APP_CONT}" cat /run/nginx.pid)"
 docker exec "${APP_CONT}" nginx -s quit
 recovered=0
@@ -268,8 +271,8 @@ for _ in $(seq 1 20); do
     sleep 1
 done
 [[ "${recovered}" == 1 ]] || fail "Nginx did not recover after nginx -s quit"
-rust_pid_2="$(docker exec "${APP_CONT}" sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "rustatio-server" ] && printf "%s\n" "${p#/proc/}"; done' | head -n1)"
-[[ "${rust_pid_1}" == "${rust_pid_2}" ]] || fail "Rustatio PID changed during Nginx recovery"
+rust_pid_2="$(docker exec "${APP_CONT}" sh -c 'for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null || true)" = "rustatio-server" ]; then printf "%s\n" "${p#/proc/}"; break; fi; done')"
+[[ -n "${rust_pid_1}" && "${rust_pid_1}" == "${rust_pid_2}" ]] || fail "Rustatio PID changed during Nginx recovery (${rust_pid_1} -> ${rust_pid_2})"
 
 # 7. Clean SIGTERM stop: only alpha (running) is saved in rustatio-resume.json (NOT beta, NOT rejected gamma).
 docker stop -t 15 "${APP_CONT}" >/dev/null
@@ -308,11 +311,15 @@ wait_api "${APP_CONT}" "${AUTH_SECRET}"
 http_unauth="$(docker exec "${APP_CONT}" curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/instances/summary)"
 [[ "${http_unauth}" == "401" ]] || fail "expected 401 without bearer when AUTH_TOKEN is set (got ${http_unauth})"
 
-# AUTH_TOKEN must NOT be inherited by nginx.
+# AUTH_TOKEN must NOT be inherited by nginx master.
 nginx_auth_leak="$(docker exec "${APP_CONT}" sh -c '
     for p in /proc/[0-9]*; do
-        [ "$(cat "$p/comm" 2>/dev/null || true)" = "nginx" ] || continue
-        tr "\0" "\n" < "$p/environ" 2>/dev/null | cut -d= -f1 | grep -Ex "AUTH_TOKEN" || true
+        if [ "$(cat "$p/comm" 2>/dev/null || true)" = "nginx" ]; then
+            raw="$({ tr "\0" "\n" < "$p/environ"; } 2>/dev/null || true)"
+            if [ -n "$raw" ]; then
+                printf "%s\n" "$raw" | cut -d= -f1 | grep -Ex "AUTH_TOKEN" || true
+            fi
+        fi
     done
 ')"
 [[ -z "${nginx_auth_leak}" ]] || fail "AUTH_TOKEN leaked into nginx environment"

@@ -57,8 +57,8 @@ jobs:
               case "$file" in
                 .github/workflows/builder.yaml|.github/workflows/build-app.yaml|\
                 "$app"/config.json|"$app"/config.yaml|"$app"/config.yml|\
-                "$app"/Dockerfile|"$app"/ha-entrypoint.sh|"$app"/ingress-nginx.conf|\
-                "$app"/apparmor.txt|"$app"/rootfs|"$app"/rootfs/*)
+                "$app"/Dockerfile|"$app"/.dockerignore|"$app"/ha-entrypoint.sh|"$app"/ingress-nginx.conf|\
+                "$app"/apparmor.txt|"$app"/rootfs|"$app"/rootfs/*|tests/container-smoke.sh)
                   changed_apps+=("$app")
                   break
                   ;;
@@ -89,3 +89,28 @@ jobs:
     with:
       app: ${{ matrix.app }}
       publish: ${{ github.event_name == 'push' }}
+
+  smoke-test:
+    name: Smoke test container
+    needs: init
+    if: needs.init.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build local amd64 image for smoke test
+        run: |
+          app_version="$(awk '/^version:/ { gsub(/["'\'']/, "", $2); print $2; exit }' rustatio/config.yaml)"
+          docker build \
+            --build-arg BUILD_ARCH=amd64 \
+            --build-arg "BUILD_VERSION=${app_version}" \
+            -t rustatio-smoke:test \
+            ./rustatio
+
+      - name: Run container smoke tests
+        run: bash tests/container-smoke.sh rustatio-smoke:test

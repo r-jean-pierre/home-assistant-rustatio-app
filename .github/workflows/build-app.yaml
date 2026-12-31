@@ -15,6 +15,9 @@ jobs:
     name: Prepare
     if: github.repository == 'r-jean-pierre/home-assistant-rustatio-app'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     outputs:
       architectures: ${{ steps.info.outputs.architectures }}
       build_matrix: ${{ steps.matrix.outputs.matrix }}
@@ -68,6 +71,79 @@ jobs:
                     else "url=\($url | single_line("url"))" end)][]
                 end
             ' >> "$GITHUB_OUTPUT"
+
+      - name: Check GHCR tag immutability
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_PREFIX: ${{ steps.normalize.outputs.registry_prefix }}
+          IMAGE_NAME: ${{ steps.normalize.outputs.image_name }}
+          APP_VERSION: ${{ steps.normalize.outputs.version }}
+          IS_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -Eeuo pipefail
+          if [[ "${REGISTRY_PREFIX}" != ghcr.io/* ]]; then
+            echo "Skipping GHCR immutability check for non-GHCR registry: ${REGISTRY_PREFIX}"
+            exit 0
+          fi
+          repo="${REGISTRY_PREFIX#ghcr.io/}/${IMAGE_NAME}"
+          accept="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+          token=""
+          for attempt in 1 2 3; do
+            tok_resp="$(curl -sS --connect-timeout 5 --max-time 15 \
+              --config - \
+              -w '\n%{http_code}' \
+              "https://ghcr.io/token?scope=repository:${repo}:pull" <<<"user = \"x-access-token:${GHCR_TOKEN}\"" || printf '\n000')"
+            tok_code="${tok_resp##*$'\n'}"
+            tok_body="${tok_resp%$'\n'*}"
+            if [[ "${tok_code}" == "200" ]]; then
+              token="$(jq -er '.token | strings | select(length > 0)' <<<"${tok_body}")"
+              break
+            elif [[ "${tok_code}" == "401" || "${tok_code}" == "403" ]]; then
+              echo "::error::Unable to authenticate against GHCR token endpoint (HTTP ${tok_code}) for ${repo}."
+              exit 1
+            fi
+            sleep "$((attempt * 2))"
+          done
+          if [[ -z "${token}" ]]; then
+            echo "::error::Failed to obtain GHCR registry token for ${repo} after 3 attempts (last HTTP ${tok_code:-000})."
+            exit 1
+          fi
+
+          status="000"
+          for attempt in 1 2 3; do
+            status="$(curl -sS --connect-timeout 5 --max-time 15 --head \
+              -o /dev/null -w '%{http_code}' \
+              -H "Authorization: Bearer ${token}" \
+              -H "Accept: ${accept}" \
+              "https://ghcr.io/v2/${repo}/manifests/${APP_VERSION}" || printf '000')"
+            case "${status}" in
+              200|401|403|404) break ;;
+              *) sleep "$((attempt * 2))" ;;
+            esac
+          done
+
+          case "${status}" in
+            404)
+              echo "GHCR tag ${repo}:${APP_VERSION} does not exist yet; safe to publish."
+              ;;
+            200)
+              if [[ "${IS_PUBLISH}" == "true" ]]; then
+                echo "::error::Refusing to overwrite already-published GHCR tag ${repo}:${APP_VERSION}. Bump version in rustatio/config.yaml before publishing."
+                exit 1
+              else
+                echo "::warning::GHCR tag ${repo}:${APP_VERSION} is already published. Bump version in rustatio/config.yaml before merging to main."
+              fi
+              ;;
+            401|403)
+              echo "::error::Unauthorized/forbidden (HTTP ${status}) checking GHCR manifest ${repo}:${APP_VERSION}."
+              exit 1
+              ;;
+            *)
+              echo "::error::Unexpected/transient GHCR error (HTTP ${status}) checking manifest ${repo}:${APP_VERSION}."
+              exit 1
+              ;;
+          esac
 
       - name: Prepare build matrix
         id: matrix
